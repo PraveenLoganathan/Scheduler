@@ -1,0 +1,831 @@
+diff --git a/HANDOVER.md b/HANDOVER.md
+index f393b09..f6be10c 100644
+--- a/HANDOVER.md
++++ b/HANDOVER.md
+@@ -38,6 +38,7 @@ Unzip, open the folder in VS Code, start a Copilot agent-mode chat and paste:
+ | 7 | The reply window | `pbs_ReplyWindowDays` (default 5 working days); `pbs_ChaseAfterDays` must be less |
+ | 7a | The watched mailbox for this environment | A shared mailbox (one per environment, never shared) that the flow account can read: set `pbs_ReplyMailbox` and the app's `VITE_REPLY_MAILBOX` to the same address. Keep `pbs_MaxChases` at 0 (manual Remind only) |
+ | 7b | CRM rights for bankers | When CRM access arrives: bankers need create/write on Appointment and read on Contact, Relationship Plan and Meeting Type, because the app writes the CRM Appointment in their name (no service account) |
++| 7c | Front of house rights | Front of house needs edit (delegate) access to the service account's calendar to move a meeting to another room; the *Watch booked meetings* flow picks the change up within 15 minutes |
+ | 8 | A "customer" mailbox and a "partner" for testing | Anyone in your organisation: pick them in New meeting's search (a colleague stands in as the customer until CRM access) |
+ | 9 | Click the buttons in the test email, accept or decline the invite | That's the test |
+ 
+@@ -53,10 +54,10 @@ Unzip, open the folder in VS Code, start a Copilot agent-mode chat and paste:
+ | Path | What |
+ |---|---|
+ | `shared/` | Schema, statuses, time ranking, reply rules, reply-by date, **the branded email template** |
+-| `platform/src/flows/` | The nine flows as TypeScript, plus a linter |
++| `platform/src/flows/` | The eleven flows as TypeScript, plus a linter |
+ | `platform/src/cli/` | `doctor`, `setup:dataverse`, `flows:verify`, `flows:deploy`, `envvar:set`, `data:archive` |
+ | `platform/out/flows/` | Generated flow JSON, for review only |
+ | `app/` | The code app (React + TypeScript): Tracker (landing page), New meeting, Check calendars, Review email. Runs on sample data with `npm run dev` |
+ | `.github/copilot-instructions.md` | Rules for Copilot |
+ 
+-**Status:** 167 automated tests pass, and every screen and the customer email have been checked in a browser with sample data. Nothing has run against a real tenant yet; the README lists what to confirm in the POC.
++**Status:** 185 automated tests pass, and every screen and the customer email have been checked in a browser with sample data. Nothing has run against a real tenant yet; the README lists what to confirm in the POC.
+diff --git a/README.md b/README.md
+index d56d19d..532ebec 100644
+--- a/README.md
++++ b/README.md
+@@ -1,6 +1,6 @@
+ # Private banker meeting scheduler
+ 
+-A Power Apps **code app** (React + TypeScript) and nine **Power Automate flows written as code**. Customers answer by email only: nothing is internet-facing.
++A Power Apps **code app** (React + TypeScript) and eleven **Power Automate flows written as code**. Customers answer by email only: nothing is internet-facing.
+ 
+ **The process.** The banker opens the app on the **Tracker**, presses **New meeting** and picks the customer from CRM. The screen shows every email address registered for the customer, the partner and lead partner they are known to, and their connections (spouse, trustee, accountant). The banker chooses the type of meeting, the dates the customer gave, and where: the Fleet Street office, a video call, or the customer's address from CRM. The app proposes **the three best times** when everyone at the bank is free. The banker can open **Check calendars** on any of them to see the free/busy it was based on. Then **Review email**: the banker edits the message, sees the exact branded email, and presses **Send**. The app sends it **from the banker's own mailbox** (the Outlook connection the banker signs in to when they open the app).
+ 
+@@ -16,7 +16,7 @@ It runs in three modes, so you can build and test before CRM access arrives:
+ 
+ ```
+ shared/     schema, statuses, ranking, reply rules, the branded email template: one source of truth, unit tested
+-platform/   flows-as-code (builders, linter, 9 flows) + setup/deploy scripts
++platform/   flows-as-code (builders, linter, 11 flows) + setup/deploy scripts
+ app/        the code app: ports & adapters (mock | live), Tracker, New meeting, Check calendars, Review email
+ .github/    copilot-instructions.md: rules for GitHub Copilot or any coding agent
+ ```
+@@ -31,7 +31,7 @@ The app never emails, books or cancels anything itself. It writes a **status** t
+ | **Sending** | Send proposal | Puts a tentative **hold** on each of the three times in colleagues' calendars (as the flow account) → **Awaiting reply**. Sends no email |
+ | (customer sends the pre-written reply) | Capture reply button | Sender, reply reference and choice check out and nothing was added → **Time chosen**. Words added or changed → **Needs review** with their words, nothing booked. *None of these work* → **None work** with any note |
+ | (customer replies by email) | Capture reply email | "2 please" → **Time chosen**. "None of those" → **None work**. Anything unclear → **Needs review** with the reply quoted |
+-| **Time chosen** | Book meeting | Releases the three holds, re-checks colleagues are free, books the first free room (office) or a Teams meeting (video), sends the invitation → **Booked**, with **CRM update pending**. The banker gets a Teams card with **Open in app** |
++| **Time chosen** | Book meeting | Releases the three holds, re-checks colleagues are free, books the first free room (office) or a Teams meeting (video), sends the invitation → **Booked**, with **CRM update pending**. The banker gets a Teams card with **Open in app** (an email without Teams), and the *CRM reminder* flow nudges again at 09:00 and 14:00 on working days until CRM is updated. Temporary, while we explore letting the service account update the Appointment |
+ | (CRM update pending, banker opens the app) | none: **the app** | Creates the CRM Appointment on the customer's contact **as the banker** (their own Dataverse connection), cancelling the earlier one on a reschedule, then clears the flag. After a cancellation it sets the Appointment to Cancelled |
+ | **None work** | None work | Releases the holds and emails the banker what the customer said |
+ | (banker presses Remind) | none: **the app** | Re-sends the remaining times from the banker's mailbox, same buttons and reply reference; not after the reply-by date |
+@@ -67,6 +67,10 @@ Anything that fails ends in **Error** with the failing step and a one-click **Re
+ | No room free at the chosen time | Nothing booked | **Conflict** → *Send new times* |
+ | Customer declines the invitation | Meeting cancelled, room released, banker emailed | **Cancelled** (needs you) → *Rebook* or *Dismiss* |
+ | Room declines after booking | Invitation stands | **Conflict** → *Reschedule* or *Keep as booked* |
++| Room accepts | Recorded on the request | Room · *accepted* |
++| Front of house moves the meeting to another room (edits the invitation) | Within 15 minutes the *Watch booked meetings* flow takes the new room (a Conflict from a declined room goes back to Booked), the banker is told and CRM is flagged for updating | **Booked**, new room |
++| The room is taken off the invitation | Banker told | **Conflict** |
++| The meeting is moved in Outlook | The request takes the new time, the banker is told (colleagues are not re-checked), CRM flagged | **Booked**, new time |
+ | A colleague declines | Meeting stands | **Needs review** → *Keep as booked* or *Reschedule* |
+ | Customer writes "can we move this?" after booking | Meeting stands | **Needs review** → *Reschedule* |
+ | Banker reschedules a booked meeting | New times sent; the old meeting stays until the new one is booked, then it's cancelled | **Awaiting reply** |
+@@ -137,7 +141,7 @@ The status numbers changed meaning and the Approvals flows are gone.
+ npm run data:archive               # shows how many old requests are active
+ npm run data:archive -- --yes      # deactivates them (not deleted)
+ npm run setup:dataverse            # adds the new columns and relabels the statuses
+-npm run flows:deploy               # deletes the old flows, deploys the nine current ones
++npm run flows:deploy               # deletes the old flows, deploys the eleven current ones
+ ```
+ 
+ The Approvals connection is no longer used; you can delete it. Add the new `VITE_*` branding lines to `app/.env.local`.
+@@ -154,6 +158,10 @@ Use a mailbox you can read as the "customer" (in live mode without CRM, pick any
+ 4. **Reply instead.** Send another; reply "3 please". It books option 3.
+ 5. **Decline.** Decline the invitation from test 2. The meeting is cancelled, the room released, and the tracker shows it under **Needs you**.
+ 
++## Cleaning time
++
++Every meeting is booked **15 minutes longer** than its type (`bufferMinutes` in `app/src/config.ts`) so the room can be cleaned before the next meeting: a 60-minute annual review is booked for 75 minutes. The times offered, the free/busy check, the holds, the room and the invitation all use the longer length, and the customer's email shows it too. New meeting and Review email say so in bold, and the tracker shows "75 min (incl. 15 min cleaning)".
++
+ ## Adding people
+ 
+ - **Add someone from the bank** searches your organisation's directory through the Office 365 Users connector, in every mode. They're included in the free/busy check, the holds and the invitation.
+@@ -166,13 +174,13 @@ Use a mailbox you can read as the "customer" (in live mode without CRM, pick any
+ 1. Create a Dataverse connection with an account that can read CRM, and set `VITE_CRM_ORG_URL`. The same connector service is used; only the org URL changes.
+ 2. 👤 Confirm the column names in `app/src/data/live/crmMapping.ts`: the email columns and their labels, the address, how a connection's relationship is stored. **The partner and lead partner fields are placeholders.** If coverage is modelled as access teams, connection roles or a coverage table, replace `loadCoverage()` in `liveAdapters.ts`. Nothing else changes.
+ 3. Add a button on the CRM account form that opens the app with `?page=new`.
+-4. **CRM Appointments are written by the app, as the banker** (DD-11; there is no service account for CRM). The booking and cancel flows only set *CRM update pending* and post the banker a Teams card from the Flow bot with **Open in app** (it opens `pbs_AppUrl?request=<id>`). When the banker opens the app, it creates or cancels the Appointment with their own Dataverse connection and the request shows **In CRM, in your name**. If it fails (usually a missing permission) the request shows *Not yet in CRM* with the reason and **Update CRM now**. 👤 Bankers need create and write on Appointment and read on Contact, Relationship Plan and the Meeting Type option set in CRM. The card needs the optional Teams connection (`connections.teams`) and `pbs_AppUrl`; without them the banker just sees *Not yet in CRM* next time they open the app. `"crmWriteBy": "flow"` in `pbs.config.json` restores the old flow-written CRM (needs `crmOrgUrl` and a flow connection that may write CRM); `"off"` writes nothing.
++4. **CRM Appointments are written by the app, as the banker** (DD-11; there is no service account for CRM). The booking and cancel flows only set *CRM update pending* and post the banker a Teams card from the Flow bot with **Open in app** (it opens `pbs_AppUrl?request=<id>`), or an email when Teams isn't connected. **This is temporary**, while we explore letting the service account update the Appointment on the banker's behalf; every card says so. Until the banker opens the app, the *CRM reminder* flow nudges them again on working days at 09:00 and 14:00. When the banker opens the app, it creates or cancels the Appointment with their own Dataverse connection and the request shows **In CRM, in your name**. If it fails (usually a missing permission) the request shows *Not yet in CRM* with the reason and **Update CRM now**. 👤 Bankers need create and write on Appointment and read on Contact, Relationship Plan and the Meeting Type option set in CRM. The card needs the optional Teams connection (`connections.teams`) and `pbs_AppUrl`; without them the banker just sees *Not yet in CRM* next time they open the app. `"crmWriteBy": "flow"` in `pbs.config.json` restores the old flow-written CRM (needs `crmOrgUrl` and a flow connection that may write CRM); `"off"` writes nothing.
+ 5. For production, install the solution **in the CRM environment** (managed, via pipelines), so the Meeting Request table can have a real lookup to Account.
+ 
+ ## What has and hasn't been verified
+ 
+ **Verified here:**
+-- 167 automated tests, including a flow linter that parses every expression and checks every reference in all nine flows (both mailbox modes), and the full lifecycle in the simulator: send → click → booked; words added → needs review → book this; none work → new times; reply by number; unclear reply → record choice; no reply by the reply-by date → expired; decline → cancelled; remind; cancel; CRM written by the app as the banker after booking and cancelling (and left alone for a colleague's request).
++- 185 automated tests, including a flow linter that parses every expression and checks every reference in all eleven flows (both mailbox modes), and the full lifecycle in the simulator: send → click → booked; words added → needs review → book this; none work → new times; reply by number; unclear reply → record choice; no reply by the reply-by date → expired; decline → cancelled; remind; cancel; CRM written by the app as the banker after booking and cancelling (and left alone for a colleague's request).
+ - The flows' reply rules, added-text check and working-day count match the app's exactly (parity tests), and the flow email is the shared template in the app's brand. No flow has an HTTP trigger.
+ - A browser walkthrough of every screen at desktop and phone width, and the customer email at phone width.
+ 
+@@ -183,6 +191,7 @@ Use a mailbox you can read as the "customer" (in live mode without CRM, pick any
+ - **Check calendars** in the app calls Graph `getSchedule` through the same Outlook operation. If the generated service's parameter order differs, adjust `HttpRequest` in `app/src/data/live/liveAdapters.ts`.
+ - **Reply-by date** counts Mon–Fri only; bank holidays are not skipped. The banker can move the date on Review email.
+ - **Room mailboxes** must auto-accept, and the connection owner must be able to see their free/busy.
++- **Room changes by front of house** are picked up only when they edit the invitation in the service account's calendar, so front of house needs edit (delegate) rights on that calendar. A room booked separately, or changed by phone, isn't seen. Meetings the banker organises aren't watched. *Get event (V3)* (`V3CalendarGetItem`) and its field names (`requiredAttendees`, `resourceAttendees`, `startWithTimeZone`) are checked by `flows:verify`.
+ - **Environment variable changes** reach running flows after `npm run flows:deploy`, which turns the flows off and on again.
+ - **Reply parsing** reads the email preview (first ~255 characters). Short replies are the norm; long ones land in Needs review.
+ 
+diff --git a/app/src/config.ts b/app/src/config.ts
+index 615266b..4597dae 100644
+--- a/app/src/config.ts
++++ b/app/src/config.ts
+@@ -34,7 +34,7 @@ export const config = {
+     { label: 'Portfolio update', minutes: 45 },
+     { label: 'Introduction', minutes: 30 },
+   ],
+-  /** Added to every meeting type's length (travel, overrun). */
++  /** Added to every meeting type's length so the room can be cleaned before the next meeting. */
+   bufferMinutes: 15,
+   /** Length of a CRM meeting type with no entry in meetingTypeMinutes. */
+   defaultMeetingMinutes: 60,
+diff --git a/app/src/data/live/liveMeetings.ts b/app/src/data/live/liveMeetings.ts
+index cc25073..5e4a8f4 100644
+--- a/app/src/data/live/liveMeetings.ts
++++ b/app/src/data/live/liveMeetings.ts
+@@ -73,6 +73,7 @@ export function toView(r: Row, offered: ProposedTime[] = []): MeetingRequestView
+     eventId: s(r[C.eventId]),
+     previousEventId: s(r[C.previousEventId]),
+     roomEmail: s(r[C.roomEmail]),
++    roomResponse: s(r[C.roomResponse]),
+     joinUrl: s(r[C.joinUrl]),
+     bookedOn: d(r[C.bookedOn]),
+     lastReplyText: s(r[C.lastReplyText]),
+diff --git a/app/src/data/mock/mockAdapters.ts b/app/src/data/mock/mockAdapters.ts
+index acfd2ad..208d237 100644
+--- a/app/src/data/mock/mockAdapters.ts
++++ b/app/src/data/mock/mockAdapters.ts
+@@ -299,6 +299,7 @@ export class MockMeetings implements MeetingStore, Simulator {
+         eventId: `evt-${id}-${v.round}`,
+         previousEventId: undefined,
+         roomEmail: room,
++        roomResponse: room ? 'accepted' : undefined,
+         joinUrl: v.location === 'video' ? 'https://teams.microsoft.com/l/meetup-join/example' : undefined,
+         selectedStart: t.start,
+         selectedEnd: t.end,
+@@ -400,6 +401,15 @@ export class MockMeetings implements MeetingStore, Simulator {
+     this.set(requestId, 'Expired', { chaseNow: false, statusReason: `No reply by ${by}, so the times and room were released. Send new times.` });
+   }
+ 
++  async frontOfHouseMovesRoom(requestId: string) {
++    const v = this.row(requestId).view;
++    await this.sleep(300);
++    if ((v.status !== 'Booked' && v.status !== 'Conflict') || !v.roomEmail) return;
++    const room = ROOMS.find((x) => x !== v.roomEmail) ?? ROOMS[0]!;
++    // As the watcher flow: new room, its reply pending, a declined room resolved, CRM flagged.
++    this.set(requestId, 'Booked', { roomEmail: room, roomResponse: undefined, crmPending: true, statusReason: `Room changed to ${room} in Outlook (e.g. by front of house).` });
++  }
++
+   async customerDeclinesInvite(requestId: string) {
+     const v = this.row(requestId).view;
+     await this.sleep(300);
+diff --git a/app/src/data/ports.ts b/app/src/data/ports.ts
+index 247957d..ca61184 100644
+--- a/app/src/data/ports.ts
++++ b/app/src/data/ports.ts
+@@ -95,6 +95,8 @@ export interface Simulator {
+   customerClicks(requestId: string, choice: number | 'none', answers?: { weeks?: string[]; note?: string; addedText?: string }): Promise<void>;
+   customerReplies(requestId: string, message: string): Promise<void>;
+   customerDeclinesInvite(requestId: string): Promise<void>;
++  /** Front of house edits the invitation to another room (picked up by the Watch booked meetings flow). */
++  frontOfHouseMovesRoom(requestId: string): Promise<void>;
+   /** The reply-by date passes with no answer (the daily run). */
+   replyByPasses(requestId: string): Promise<void>;
+ }
+diff --git a/app/src/domain/crmSync.test.ts b/app/src/domain/crmSync.test.ts
+index 599108a..c26dc48 100644
+--- a/app/src/domain/crmSync.test.ts
++++ b/app/src/domain/crmSync.test.ts
+@@ -114,4 +114,22 @@ group('CRM is written by the app as the banker (DD-11)', () => {
+     expect((await sync.retry(booked))?.ok).toBe(true);
+     expect((await store.get(id)).crmPending).toBe(false);
+   });
++
++  it('front of house moving the room re-flags CRM, and the Appointment follows the new room', async () => {
++    const { store, crm, sync, id } = await setup();
++    await store.customerClicks(id, 1);
++    await sync.run([await until(store, id, (r) => r.status === 'Booked')], ME.email);
++    const before = await store.get(id);
++    expect(before.roomResponse).toBe('accepted');
++    await store.frontOfHouseMovesRoom(id);
++    const moved = await until(store, id, (r) => r.roomEmail !== before.roomEmail);
++    expect(moved.status).toBe('Booked');
++    expect(moved.roomResponse).toBeUndefined();
++    expect(moved.crmPending).toBe(true);
++    await sync.run([moved], ME.email);
++    expect(crm.saved.get(before.crmAppointmentId!)!.cancelled).toBe(true);
++    const after = await store.get(id);
++    expect(after.crmAppointmentId).not.toBe(before.crmAppointmentId);
++    expect(after.crmPending).toBe(false);
++  });
+ });
+diff --git a/app/src/domain/types.ts b/app/src/domain/types.ts
+index 42c297e..24d7eef 100644
+--- a/app/src/domain/types.ts
++++ b/app/src/domain/types.ts
+@@ -87,6 +87,8 @@ export interface MeetingRequestView {
+   eventId?: string;
+   previousEventId?: string;
+   roomEmail?: string;
++  /** The room's reply to the invitation (accepted, tentative, declined); empty until it replies. */
++  roomResponse?: string;
+   joinUrl?: string;
+   bookedOn?: Date;
+   lastReplyText?: string;
+diff --git a/app/src/features/meeting/EmailReview.tsx b/app/src/features/meeting/EmailReview.tsx
+index bc9efec..3e94873 100644
+--- a/app/src/features/meeting/EmailReview.tsx
++++ b/app/src/features/meeting/EmailReview.tsx
+@@ -4,6 +4,7 @@ import { fromDateInput, toDateInput } from '../../lib/format';
+ import { useAction } from '../../lib/hooks';
+ import { buildEmailHtml, type PreviewInput } from '../../ui/EmailPreview';
+ import { ErrorBox } from '../../ui/primitives';
++import { config } from '../../config';
+ 
+ type Mode = 'desktop' | 'phone';
+ const WIDTH: Record<Mode, number> = { desktop: 640, phone: 390 };
+@@ -164,6 +165,9 @@ export function EmailReview({
+           <span className="small" style={{ color: 'var(--ink-3)' }}>
+             Set by the template: the three time buttons (each opens a pre-written 1:1 email reply), “None of these work”, the reply-by line and the footer.
+           </span>
++          <span className="small" role="note">
++            <strong>Each time includes {config.bufferMinutes} minutes for cleaning the room</strong>, so the times shown to the customer end {config.bufferMinutes} minutes after the meeting itself.
++          </span>
+           <ErrorBox>{send.error}</ErrorBox>
+           <div className="actions">
+             <button type="button" className="btn primary big" style={{ flex: '1 1 180px' }} disabled={!valid || send.busy} onClick={() => void send.run(() => onSend())}>
+diff --git a/app/src/features/meeting/NewMeetingPage.tsx b/app/src/features/meeting/NewMeetingPage.tsx
+index d0cf6b3..611f236 100644
+--- a/app/src/features/meeting/NewMeetingPage.tsx
++++ b/app/src/features/meeting/NewMeetingPage.tsx
+@@ -301,7 +301,7 @@ export function NewMeetingPage({
+     ? [
+         toList.length ? `To ${toList.join(', ')}` : 'Choose an address',
+         ccPeople.length ? `Cc ${ccPeople.map((p) => `${p.name} (${p.fromCrm ? p.relation : 'guest'})`).join(', ')}` : '',
+-        `${meetingType.label}, ${meetingType.base} + ${config.bufferMinutes} min`,
++        `${meetingType.label}, ${meetingType.base} min + ${config.bufferMinutes} min cleaning`,
+         places.find((p) => p[0] === location)![1],
+         internalPeople.length ? `with ${internalPeople.map((p) => p.name).join(', ')}` : '',
+       ]
+@@ -420,6 +420,10 @@ export function NewMeetingPage({
+                 </option>
+               ))}
+             </select>
++            <p className="small" role="note" style={{ margin: '6px 0 0', color: 'var(--ink-2)' }}>
++              <strong>{config.bufferMinutes} minutes are added for cleaning the room.</strong> A {meetingType.base}-minute meeting is booked for {meetingType.minutes} minutes: the
++              times offered, the holds, the room and the invitation all use {meetingType.minutes} minutes.
++            </p>
+           </div>
+           <div className="row" style={{ alignItems: 'flex-end' }}>
+             <div className="field grow">
+diff --git a/app/src/features/tracker/RequestDetail.tsx b/app/src/features/tracker/RequestDetail.tsx
+index c283e89..89f6dfe 100644
+--- a/app/src/features/tracker/RequestDetail.tsx
++++ b/app/src/features/tracker/RequestDetail.tsx
+@@ -122,7 +122,7 @@ export function RequestDetail({
+           {r.customerName}
+         </h2>
+         <span className="small" style={{ color: "var(--ink-3)" }}>
+-          {r.meetingType} · {r.durationMinutes} min ·{" "}
++          {r.meetingType} · {r.durationMinutes} min (incl. {config.bufferMinutes} min cleaning) ·{" "}
+           {whereShort(r.location, r.locationAddress, r.roomEmail)}
+         </span>
+       </div>
+@@ -149,7 +149,7 @@ export function RequestDetail({
+                   ? `Not yet in CRM: ${crmSync.error(r.id)}`
+                   : r.status === "Cancelled"
+                     ? "CRM appointment not yet cancelled."
+-                    : "Not yet in CRM."
++                    : "Not yet in CRM: it's updated when you open the app (a temporary step)."
+                 : "In CRM, in your name."}{" "}
+               {r.crmPending && (
+                 <button
+@@ -406,7 +406,9 @@ function People({
+       {r.roomEmail && (
+         <li>
+           <span className="grow">{roomName(r.roomEmail)}</span>
+-          <span className="small muted">Room</span>
++          <span className="small muted">
++            Room{r.roomResponse ? ` · ${r.roomResponse}` : r.status === "Booked" ? " · no reply yet" : ""}
++          </span>
+         </li>
+       )}
+     </ul>
+@@ -506,6 +508,15 @@ function SimulatorPanel({
+           >
+             Declines the invitation
+           </button>
++          {r.roomEmail && (
++            <button
++              type="button"
++              className="btn sm"
++              onClick={() => void sim.frontOfHouseMovesRoom(r.id)}
++            >
++              Front of house moves the room
++            </button>
++          )}
+           <button
+             type="button"
+             className="btn sm"
+diff --git a/platform/src/flows/booking.ts b/platform/src/flows/booking.ts
+index 1aef17e..ea559de 100644
+--- a/platform/src/flows/booking.ts
++++ b/platform/src/flows/booking.ts
+@@ -3,7 +3,7 @@ import { EnvVars, invitationBody, MeetingRequest, messageEmail, Status } from '@
+ import { compose, defineFlow, E, env, filterArray, forEach, I, ifElse, initVar, setVar, terminate, type Action, type FlowSpec, type Step, type Steps } from './core';
+ import { dv, outlook, type MailContext } from './connectors';
+ import { crmAppointmentOnBooked, crmAppointmentOnCancelled } from './crmAppointment';
+-import { crmCard } from './common';
++import { crmCard, crmEmailNudge } from './common';
+ import {
+   calendarId,
+   checkPeopleFree,
+@@ -190,13 +190,12 @@ export function bookMeeting(ctx: MailContext, crmWriter: CrmWriter = { by: 'app'
+                 body: `Booked by the Private Bank Scheduler (${I(R(C.name))}). Organiser: ${I(R(C.organiserName))}. Attendees: ${I(`join(body('Attendee_list'), '; ')`)}${I(`if(empty(variables('JoinUrl')), '', concat('. Teams: ', variables('JoinUrl')))`)}`,
+               })
+             : []),
+-          ...(ctx.teams
+-            ? (crmByApp ? crmCard : teamsSafe)(
+-                'booked',
+-                'Meeting booked',
+-                `concat(coalesce(${R(C.customerFirstName)}, 'The customer'), ' chose option ', string(coalesce(${R(C.selectedOption)}, '')), '. Booked ', ${whenText(chosen('start'), chosen('end'), `'GMT Standard Time'`)}, ' (UK time) · ', outputs('Where'), '.')`,
+-              )
+-            : []),
++          ...((): Steps => {
++            const booked = `concat(coalesce(${R(C.customerFirstName)}, 'The customer'), ' chose option ', string(coalesce(${R(C.selectedOption)}, '')), '. Booked ', ${whenText(chosen('start'), chosen('end'), `'GMT Standard Time'`)}, ' (UK time) · ', outputs('Where'), '.')`;
++            // CRM by the app: the banker must open the app, so they always get a nudge: a Teams card, or an email without Teams.
++            if (crmByApp) return ctx.teams ? crmCard('booked', 'Meeting booked', booked) : [crmEmailNudge(ctx, 'booked', 'Meeting booked: please open the app', booked)];
++            return ctx.teams ? teamsSafe('booked', 'Meeting booked', booked) : [];
++          })(),
+         ],
+         'SlotSelected',
+       ),
+@@ -281,8 +280,18 @@ export function cancelMeeting(ctx: MailContext, crmWriter: CrmWriter = { by: 'ap
+           // The app cancels the CRM Appointment as the banker, then clears the id.
+           ...(crmByApp ? { [C.crmPending]: E(hadAppointment) } : {}),
+         }),
+-        ...(crmByApp && ctx.teams
+-          ? [['Crm_update_needed', ifElse(hadAppointment, crmCard('cancelled', 'Meeting cancelled', `concat('The meeting was cancelled. ', 'Its CRM Appointment needs cancelling.')`))] as Step]
++        ...(crmByApp
++          ? [
++              [
++                'Crm_update_needed',
++                ifElse(
++                  hadAppointment,
++                  ctx.teams
++                    ? crmCard('cancelled', 'Meeting cancelled', `'The meeting was cancelled. Its CRM Appointment needs cancelling.'`)
++                    : [crmEmailNudge(ctx, 'cancelled', 'Meeting cancelled: please open the app', `'The meeting was cancelled. Its CRM Appointment needs cancelling.'`)],
++                ),
++              ] as Step,
++            ]
+           : []),
+         ['Customer_cancelled', ifElse(byCustomer, [notifyBanker(ctx, 'customer_cancelled', 'The customer cancelled', `concat(coalesce(${R(C.statusReason)}, 'The customer declined the invitation.'), ' The meeting and room have been released.')`)])],
+       ],
+@@ -389,3 +398,41 @@ export function housekeeping(ctx: MailContext): FlowSpec {
+   });
+ }
+ 
++
++/**
++ * CRM by the app (DD-11, temporary): the banker has to open the app for CRM to be updated.
++ * Twice each working day (09:00 and 14:00 UK time), every booked or cancelled meeting still
++ * waiting for its CRM update gets the banker another nudge to open the app: a Teams card with
++ * "Open in app", or an email when Teams isn't connected. Only built when crmWriteBy is "app".
++ */
++export function crmReminder(ctx: MailContext): FlowSpec {
++  const loop = 'Each_crm_pending';
++  const reason = `concat('CRM still doesn''t have ', if(equals(${R(C.status)}, ${Status.Cancelled}), 'the cancellation of ', 'the Appointment for '), coalesce(${R(C.meetingType)}, 'the meeting'), ' with ', coalesce(${R(C.customerName)}, 'the customer'), ' (', ${R(C.name)}, ').')`;
++  return defineFlow({
++    key: 'crm-reminder',
++    name: 'PBS - CRM reminder',
++    description: 'Working days at 09:00 and 14:00: bankers whose booked or cancelled meetings are still not in CRM are nudged to open the app (temporary, while CRM is written by the app as the banker).',
++    trigger: [
++      'Working_days',
++      {
++        type: 'Recurrence',
++        recurrence: { frequency: 'Week', interval: 1, schedule: { weekDays: ['Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday'], hours: ['9', '14'], minutes: [0] }, timeZone: 'GMT Standard Time' },
++      },
++    ],
++    steps: [
++      [
++        'List_crm_pending',
++        dv.list(MeetingRequest.set, {
++          filter: `${C.crmPending} eq true and (${C.status} eq ${Status.Booked} or ${C.status} eq ${Status.Cancelled}) and modifiedon lt ${I('addHours(utcNow(), -1)')}`,
++        }),
++      ],
++      [
++        loop,
++        forEach(`body('List_crm_pending')?['value']`, [
++          ['Request', compose(E(`items('${loop}')`))],
++          ...(ctx.teams ? crmCard('reminder', 'Still not in CRM', reason) : [crmEmailNudge(ctx, 'reminder', 'Still not in CRM: please open the app', reason)]),
++        ]),
++      ],
++    ],
++  });
++}
+diff --git a/platform/src/flows/captureReplyEmail.ts b/platform/src/flows/captureReplyEmail.ts
+index db17e19..5b9f4cc 100644
+--- a/platform/src/flows/captureReplyEmail.ts
++++ b/platform/src/flows/captureReplyEmail.ts
+@@ -112,8 +112,9 @@ export function captureReplyEmail(ctx: MailContext): FlowSpec {
+               'Who_responded',
+               ifElse(
+                 `equals(${from}, toLower(coalesce(${R(C.roomEmail)}, '#')))`,
+-                // A room declining means it was double-booked.
++                // A room declining means it was double-booked. Any reply is recorded, so the tracker can show "Room accepted".
+                 [
++                  updateRequest('Save_room_response', { [C.roomResponse]: E(kind) }),
+                   [
+                     'Room_declined',
+                     ifElse(and(`equals(${kind}, 'declined')`, statusIs('Booked')), [
+diff --git a/platform/src/flows/common.ts b/platform/src/flows/common.ts
+index 768c8cb..9982013 100644
+--- a/platform/src/flows/common.ts
++++ b/platform/src/flows/common.ts
+@@ -322,6 +322,15 @@ export const requestLinkExpr = () =>
+  * updates CRM in the banker's own name (DD-11). The card only links to the app:
+  * the click itself changes nothing. Never fails the flow.
+  */
++/** Shown on every CRM card and reminder: this is a stop-gap (DD-11). */
++export const CRM_TEMPORARY_NOTE =
++  'This is a temporary step while we explore letting the scheduler\'s service account update the CRM Appointment on your behalf. Until then, CRM is only updated when you open the app.';
++
++/** CRM nudge without Teams: an email to the banker with the request link and the same wording. */
++export function crmEmailNudge(ctx: MailContext, suffix: string, headline: string, reasonExpr: string): Step {
++  return notifyBanker(ctx, `crm_${suffix}`, headline, `concat(${reasonExpr}, ' Please open the app: it updates CRM in your name as soon as it opens. ', ${q(CRM_TEMPORARY_NOTE)})`);
++}
++
+ export function crmCard(suffix: string, headline: string, reasonExpr: string): Steps {
+   const link = `outputs('Crm_link_${suffix}')`;
+   return [
+@@ -338,7 +347,8 @@ export function crmCard(suffix: string, headline: string, reasonExpr: string): S
+             body: [
+               { type: 'TextBlock', text: `${headline}: ${I(R(MeetingRequest.cols.customerName))}`, weight: 'Bolder', size: 'Medium', wrap: true },
+               { type: 'TextBlock', text: I(reasonExpr), wrap: true },
+-              { type: 'TextBlock', text: 'Open the app to update CRM in your name.', wrap: true, isSubtle: true },
++              { type: 'TextBlock', text: 'Please open the app now: it updates CRM in your name as soon as it opens.', wrap: true, weight: 'Bolder' },
++              { type: 'TextBlock', text: CRM_TEMPORARY_NOTE, wrap: true, isSubtle: true, size: 'Small' },
+             ],
+             actions: E(`if(empty(${link}), json('[]'), createArray(json(concat('{"type":"Action.OpenUrl","title":"Open in app","url":"', ${link}, '"}'))))`),
+           }),
+diff --git a/platform/src/flows/connectors.ts b/platform/src/flows/connectors.ts
+index cf7a865..8e84911 100644
+--- a/platform/src/flows/connectors.ts
++++ b/platform/src/flows/connectors.ts
+@@ -232,6 +232,15 @@ export const outlook = {
+     });
+   },
+ 
++  /**
++   * Get event (V3): one event by id, with its attendees (requiredAttendees, optionalAttendees,
++   * resourceAttendees as "a;b;c"), location and times (startWithTimeZone / endWithTimeZone).
++   * UNVERIFIED operation id/parameters: `npm run flows:verify` checks them.
++   */
++  getEvent(calendarId: string, eventId: string): Action {
++    return connectorAction(O365, 'V3CalendarGetItem', { table: calendarId, id: eventId });
++  },
++
+   /** Delete event (V2). Deleting a meeting you organise sends cancellations to attendees and frees the room. */
+   deleteEvent(calendarId: string, eventId: string): Action {
+     return connectorAction(O365, 'CalendarDeleteItem_V2', { calendar: calendarId, event: eventId });
+diff --git a/platform/src/flows/expr.ts b/platform/src/flows/expr.ts
+index 9223e18..b0d97da 100644
+--- a/platform/src/flows/expr.ts
++++ b/platform/src/flows/expr.ts
+@@ -158,6 +158,8 @@ export function walk(node: Node, visit: (n: Node) => void): void {
+ export interface EvalContext {
+   outputs?: Record<string, unknown>;
+   triggerOutputs?: unknown;
++  /** Action bodies, for body('Name'). */
++  body?: Record<string, unknown>;
+ }
+ 
+ type Fn = (...args: unknown[]) => unknown;
+@@ -195,6 +197,8 @@ const FUNCS: Record<string, Fn> = {
+   length: (a) => (a as string | unknown[]).length,
+   createArray: (...a) => a,
+   greater: (a, b) => (a as number) > (b as number),
++  // Relative ticks (100 ns since 1970, not 0001): enough for comparing two times, which is all the flows do.
++  ticks: (x) => Date.parse(str(x)) * 10000,
+   less: (a, b) => (a as number) < (b as number),
+ };
+ 
+@@ -220,6 +224,7 @@ export function evaluate(node: Node, ctx: EvalContext): unknown {
+     case 'call': {
+       if (node.name === 'outputs') return ctx.outputs?.[str(evaluate(node.args[0]!, ctx))] ?? null;
+       if (node.name === 'triggerOutputs') return ctx.triggerOutputs ?? null;
++      if (node.name === 'body') return ctx.body?.[str(evaluate(node.args[0]!, ctx))] ?? null;
+       const fn = FUNCS[node.name];
+       if (!fn) throw new ExprError(`Evaluator does not support ${node.name}()`);
+       return fn(...node.args.map((a) => evaluate(a, ctx)));
+diff --git a/platform/src/flows/index.ts b/platform/src/flows/index.ts
+index 69664ea..eafc469 100644
+--- a/platform/src/flows/index.ts
++++ b/platform/src/flows/index.ts
+@@ -5,7 +5,8 @@ import type { MailboxMode, MailContext } from './connectors';
+ import { chase, sendProposal } from './proposal';
+ import { captureReplyButton } from './captureReplyButton';
+ import { captureReplyEmail } from './captureReplyEmail';
+-import { bookingWatchdog, bookMeeting, cancelMeeting, housekeeping, noneWork } from './booking';
++import { bookingWatchdog, bookMeeting, cancelMeeting, crmReminder, housekeeping, noneWork } from './booking';
++import { watchMeetings } from './watchMeetings';
+ import { cleanTestCustomers, seedTestCustomers, type TestDataOptions } from './testData';
+ 
+ export interface FlowBuildOptions {
+@@ -26,7 +27,8 @@ export interface FlowBuildOptions {
+ /**
+  * The customer-picks process, reply by email only (no web page, nothing internet-facing):
+  *   send-proposal → (capture-reply-button | capture-reply-email) → book-meeting
+- *   with none-work, chase, cancel-meeting, the daily housekeeping and the booking watchdog around it.
++ *   with none-work, chase, cancel-meeting, the daily housekeeping, the booking watchdog and the
++ *   booked-meeting watcher (room or time changed in Outlook) around it.
+  */
+ export function buildAllFlows(opts: FlowBuildOptions): FlowSpec[] {
+   const ctx: MailContext = { mailboxMode: opts.mailboxMode, sharedMailboxExpr: env(EnvVars.SharedMailbox), teams: opts.teams };
+@@ -42,6 +44,8 @@ export function buildAllFlows(opts: FlowBuildOptions): FlowSpec[] {
+     cancelMeeting(ctx, crmWriter),
+     housekeeping(ctx),
+     bookingWatchdog(ctx),
++    watchMeetings(ctx, { crmByApp: by === 'app' }),
++    ...(by === 'app' ? [crmReminder(ctx)] : []),
+     ...(opts.testData ? [seedTestCustomers(opts.testData), cleanTestCustomers(opts.testData)] : []),
+   ];
+ }
+diff --git a/b/platform/src/flows/watchMeetings.ts b/platform/src/flows/watchMeetings.ts
+new file mode 100644
+index 0000000..7445717
+--- /dev/null
++++ b/platform/src/flows/watchMeetings.ts
+@@ -0,0 +1,139 @@
++/**
++ * Watch booked meetings: notices when someone edits the invitation in Outlook.
++ *
++ * The service account organises every meeting it books (Propose 3 slots), so the
++ * invitation lives in its calendar. Front of house changes the room by editing that
++ * meeting (needs edit rights on the service account's calendar). Every 15 minutes
++ * this flow reads each upcoming booked meeting and compares it with the request:
++ *
++ *   - Room changed (the request's room is no longer on the meeting, another room is):
++ *       the request takes the new room, its room response is cleared (the new room's
++ *       reply is recorded by Capture reply email), a Conflict from a declined room is
++ *       resolved back to Booked, the banker is told, and CRM is flagged for updating.
++ *   - Room removed (no room left on an office meeting that had one): Conflict, banker told.
++ *   - Time changed (moved in Outlook): the request takes the new time, banker told, CRM flagged.
++ *
++ * Rooms are recognised from the tenant's room mailboxes (Get rooms) plus pbs_RoomCandidates.
++ * Comparing values, not reacting to edits, keeps it idempotent: the flows' own edits
++ * produce no change, and a run that fails is simply done again 15 minutes later.
++ *
++ * Meetings booked by the app as the banker (Book immediately) are in the banker's
++ * calendar, which the service account can't read, so they are not watched.
++ */
++import { EnvVars, MeetingRequest, Status } from '@pbs/shared';
++import { and, compose, defineFlow, E, env, filterArray, forEach, I, ifElse, scope, type FlowSpec, type Steps } from './core';
++import { dv, outlook, type MailContext } from './connectors';
++import { calendarId, notifyBanker, R, resolveCalendar, setStatus, updateRequest, whenText } from './common';
++
++const C = MeetingRequest.cols;
++const LOOP = 'Each_booked';
++
++/** Ticks are 100 ns: a minute is 600,000,000. Differences under a minute are rounding, not a move. */
++const MINUTE_TICKS = 600000000;
++
++export function watchMeetings(ctx: MailContext, opts: { crmByApp: boolean }): FlowSpec {
++  const ev = (field: string) => `body('Get_event')?['${field}']`;
++  const attendeeText = `concat(';', toLower(replace(concat(coalesce(${ev('requiredAttendees')}, ''), ';', coalesce(${ev('optionalAttendees')}, ''), ';', coalesce(${ev('resourceAttendees')}, '')), ' ', '')), ';')`;
++  const knownRooms = `outputs('Known_rooms')`;
++  const oldRoom = `toLower(trim(coalesce(${R(C.roomEmail)}, '')))`;
++  const newRoom = `outputs('New_room')`;
++  const evStart = `coalesce(${ev('startWithTimeZone')}, ${ev('start')})`;
++  const evEnd = `coalesce(${ev('endWithTimeZone')}, ${ev('end')})`;
++  const moved = (a: string, b: string) => `or(greater(sub(ticks(${a}), ticks(${b})), ${MINUTE_TICKS}), greater(sub(ticks(${b}), ticks(${a})), ${MINUTE_TICKS}))`;
++  const crm = opts.crmByApp ? { [C.crmPending]: true } : {};
++
++  const roomSteps: Steps = [
++    [
++      'Room_removed',
++      ifElse(
++        `empty(${newRoom})`,
++        [
++          setStatus('Mark_room_removed', 'Conflict', 'The room was removed from the meeting in Outlook, so it has no room. Choose another room or time.', { [C.roomResponse]: null }),
++          notifyBanker(ctx, 'room_removed', 'Room removed', `concat('The room (', ${oldRoom}, ') was taken off the meeting in Outlook, so it now has no room. The invitation still stands.')`),
++        ],
++        [
++          setStatus('Mark_room_changed', 'Booked', `Room changed to ${I(newRoom)} in Outlook (e.g. by front of house).`, {
++            [C.roomEmail]: E(newRoom),
++            [C.roomResponse]: null,
++            ...crm,
++          }),
++          notifyBanker(
++            ctx,
++            'room_changed',
++            'Room changed',
++            `concat('The meeting has been moved to ', ${newRoom}, if(empty(${oldRoom}), '', concat(' (it was ', ${oldRoom}, ')')), '. Someone edited the invitation in Outlook, e.g. front of house. Nothing else changed.')`,
++          ),
++        ],
++      ),
++    ],
++  ];
++
++  const timeSteps: Steps = [
++    updateRequest('Save_new_time', {
++      [C.selectedStart]: E(evStart),
++      [C.selectedEnd]: E(evEnd),
++      [C.statusReason]: `Time changed in Outlook to ${I(whenText(evStart, evEnd, `'GMT Standard Time'`))}.`,
++      ...crm,
++    }),
++    notifyBanker(
++      ctx,
++      'time_changed',
++      'Meeting time changed',
++      `concat('The meeting was moved in Outlook to ', ${whenText(evStart, evEnd, `'GMT Standard Time'`)}, '. Colleagues'' calendars were not re-checked.')`,
++    ),
++  ];
++
++  return defineFlow({
++    key: 'watch-meetings',
++    name: 'PBS - Watch booked meetings',
++    description: 'Every 15 minutes: upcoming booked meetings are compared with their invitation in the service account\'s calendar. A room or time changed in Outlook (e.g. by front of house) updates the request and tells the banker.',
++    trigger: ['Every_15_minutes', { type: 'Recurrence', recurrence: { frequency: 'Minute', interval: 15 } }],
++    steps: [
++      [
++        'List_booked',
++        dv.list(MeetingRequest.set, {
++          filter: `(${C.status} eq ${Status.Booked} or ${C.status} eq ${Status.Conflict}) and ${C.eventId} ne null and ${C.selectedEnd} gt ${I('utcNow()')}`,
++        }),
++      ],
++      [
++        'Any_booked',
++        ifElse(`greater(length(coalesce(body('List_booked')?['value'], json('[]'))), 0)`, [
++          ...resolveCalendar(),
++          ['Get_rooms', outlook.getRooms()],
++          ['Room_addresses', { type: 'Select', inputs: { from: E(`coalesce(body('Get_rooms')?['value'], json('[]'))`), select: E(`toLower(coalesce(item()?['address'], ''))`) } }],
++          [
++            'Known_rooms',
++            compose(E(`concat(';', join(body('Room_addresses'), ';'), ';', toLower(replace(coalesce(${env(EnvVars.RoomCandidates)}, ''), ' ', '')), ';')`)),
++          ],
++          [
++            LOOP,
++            forEach(`body('List_booked')?['value']`, [
++              ['Request', compose(E(`items('${LOOP}')`))],
++              [
++                'Check_meeting',
++                scope([
++                  ['Get_event', outlook.getEvent(E(calendarId()), E(R(C.eventId)))],
++                  ['Event_attendees', compose(E(attendeeText))],
++                  ['Rooms_on_event', filterArray(`split(outputs('Event_attendees'), ';')`, and(`not(empty(item()))`, `contains(${knownRooms}, concat(';', item(), ';'))`))],
++                  [
++                    'New_room',
++                    compose(
++                      E(
++                        `if(and(not(empty(${oldRoom})), contains(outputs('Event_attendees'), concat(';', ${oldRoom}, ';'))), ${oldRoom}, coalesce(first(body('Rooms_on_event')), ''))`,
++                      ),
++                    ),
++                  ],
++                  // Only meetings with a room before, or a room now, can have a room change (not video or the customer's address).
++                  ['Room_changed', ifElse(and(`not(equals(${newRoom}, ${oldRoom}))`, `not(and(empty(${newRoom}), empty(${oldRoom})))`), roomSteps)],
++                  ['Time_changed', ifElse(and(`not(empty(${evStart}))`, `or(${moved(evStart, R(C.selectedStart))}, ${moved(evEnd, R(C.selectedEnd))})`), timeSteps)],
++                ]),
++              ],
++              // A meeting deleted in Outlook (or a calendar hiccup) must not stop the others being checked.
++              ['Checked', { ...compose('ok'), runAfter: { Check_meeting: ['Succeeded', 'Failed', 'Skipped', 'TimedOut'] } }],
++            ]),
++          ],
++        ]),
++      ],
++    ],
++  });
++}
+diff --git a/platform/test/flows.test.ts b/platform/test/flows.test.ts
+index 3b7e5bd..69e09cd 100644
+--- a/platform/test/flows.test.ts
++++ b/platform/test/flows.test.ts
+@@ -60,6 +60,8 @@ describe('generated flows', () => {
+       'cancel-meeting',
+       'housekeeping',
+       'booking-watchdog',
++      'watch-meetings',
++      'crm-reminder',
+     ]);
+   });
+ 
+@@ -363,3 +365,116 @@ describe('reply rules parity: flow expressions vs app classifier', () => {
+     expect(out['Message_intent']).toBe(classifyMessage(message).intent);
+   });
+ });
++
++describe('watch booked meetings (room or time changed in Outlook)', () => {
++  const f = flow('watch-meetings');
++  const expr = (name: string) => parse(String(findAction(f, name).inputs).slice(1));
++  const cond = (name: string) => parse(String((findAction(f, name).expression as { and: Array<{ equals: [string, boolean] }> }).and[0]!.equals[0]).slice(1));
++  const ROOMS = ';room.a@bank.example;room.b@bank.example;';
++  const run = (req: Record<string, unknown>, event: Record<string, unknown>) => {
++    const outputs: Record<string, unknown> = { Request: req, Known_rooms: ROOMS };
++    const body: Record<string, unknown> = { Get_event: event };
++    outputs.Event_attendees = evaluate(expr('Event_attendees'), { outputs, body });
++    body.Rooms_on_event = String(outputs.Event_attendees)
++      .split(';')
++      .filter((a) => a && ROOMS.includes(`;${a};`));
++    outputs.New_room = evaluate(expr('New_room'), { outputs, body });
++    return {
++      newRoom: outputs.New_room,
++      roomChanged: evaluate(cond('Room_changed'), { outputs, body }),
++      removed: evaluate(cond('Room_removed'), { outputs, body }),
++      timeChanged: evaluate(cond('Time_changed'), { outputs, body }),
++    };
++  };
++  const req = { pbs_roomemail: 'room.a@bank.example', pbs_selectedstart: '2030-11-12T10:00:00Z', pbs_selectedend: '2030-11-12T11:00:00Z' };
++  const event = (attendees: string, start = '2030-11-12T10:00:00+00:00', end = '2030-11-12T11:00:00+00:00') => ({
++    requiredAttendees: `eleanor@mail.example;james@bank.example;${attendees}`,
++    startWithTimeZone: start,
++    endWithTimeZone: end,
++  });
++
++  it('runs every 15 minutes over upcoming booked meetings, and one failure does not stop the rest', () => {
++    expect(JSON.stringify(def(f).triggers)).toContain('"interval":15');
++    expect(JSON.stringify(findAction(f, 'List_booked'))).toContain('pbs_eventid ne null');
++    expect(findAction(f, 'Checked').runAfter).toEqual({ Check_meeting: ['Succeeded', 'Failed', 'Skipped', 'TimedOut'] });
++    expect(JSON.stringify(f)).toContain('V3CalendarGetItem');
++  });
++
++  it('no change: same room, same time', () => {
++    expect(run(req, event('Room.A@bank.example'))).toMatchObject({ newRoom: 'room.a@bank.example', roomChanged: false, timeChanged: false });
++  });
++
++  it('front of house swaps the room', () => {
++    expect(run(req, event('room.b@bank.example'))).toMatchObject({ newRoom: 'room.b@bank.example', roomChanged: true, removed: false });
++    // A room added as a resource attendee counts too.
++    expect(run(req, { ...event(''), resourceAttendees: 'room.b@bank.example' })).toMatchObject({ newRoom: 'room.b@bank.example', roomChanged: true });
++  });
++
++  it('a second room added alongside the original is not a change', () => {
++    expect(run(req, event('room.b@bank.example;room.a@bank.example'))).toMatchObject({ newRoom: 'room.a@bank.example', roomChanged: false });
++  });
++
++  it('the room is taken off the meeting', () => {
++    expect(run(req, event(''))).toMatchObject({ newRoom: '', roomChanged: true, removed: true });
++  });
++
++  it('a video meeting with no room stays as it is', () => {
++    expect(run({ ...req, pbs_roomemail: null }, event(''))).toMatchObject({ roomChanged: false });
++  });
++
++  it('the meeting is moved in Outlook; seconds of rounding are not a move', () => {
++    expect(run(req, event('room.a@bank.example', '2030-11-12T14:00:00+00:00', '2030-11-12T15:00:00+00:00')).timeChanged).toBe(true);
++    expect(run(req, event('room.a@bank.example', '2030-11-12T10:00:30+00:00', '2030-11-12T11:00:00+00:00')).timeChanged).toBe(false);
++  });
++
++  it('a room change resolves a declined room, clears its response, and flags CRM for the banker', () => {
++    const changed = JSON.stringify(findAction(f, 'Mark_room_changed'));
++    expect(changed).toContain(`"item/pbs_status":${Status.Booked}`);
++    expect(changed).toContain('"item/pbs_roomresponse":null');
++    expect(changed).toContain('"item/pbs_crmpending":true');
++    expect(JSON.stringify(findAction(f, 'Mark_room_removed'))).toContain(`"item/pbs_status":${Status.Conflict}`);
++    expect(JSON.stringify(findAction(f, 'Save_new_time'))).toContain('"item/pbs_crmpending":true');
++    const flowMode = buildAllFlows({ mailboxMode: 'personal', crmWriteBy: 'flow', crmOrgUrl: 'https://x.crm11.dynamics.com' }).find((x) => x.key === 'watch-meetings')!;
++    expect(JSON.stringify(flowMode)).not.toContain('pbs_crmpending');
++  });
++
++  it('records any reply from the booked room', () => {
++    expect(JSON.stringify(findAction(flow('capture-reply-email'), 'Save_room_response'))).toContain('pbs_roomresponse');
++  });
++});
++
++describe('the banker is always nudged to open the app for CRM (temporary, DD-11)', () => {
++  const withTeams = buildAllFlows({ mailboxMode: 'personal', teams: true });
++  const f = (key: string, flows = withTeams) => flows.find((x) => x.key === key)!;
++
++  it('every CRM card says it is a temporary step', () => {
++    for (const name of ['Crm_card_json_booked']) expect(JSON.stringify(findAction(f('book-meeting'), name))).toContain('temporary step while we explore letting');
++    expect(JSON.stringify(findAction(f('cancel-meeting'), 'Crm_card_json_cancelled'))).toContain('temporary step');
++  });
++
++  it('without Teams, the booking and cancel flows email the nudge instead', () => {
++    const booking = JSON.stringify(flow('book-meeting'));
++    expect(booking).toContain('Notify_banker_crm_booked');
++    expect(booking).toContain('please open the app');
++    expect(booking).not.toContain('PostCardToConversation');
++    expect(JSON.stringify(flow('cancel-meeting'))).toContain('Notify_banker_crm_cancelled');
++  });
++
++  it('a reminder flow nudges again on working days at 09:00 and 14:00 until CRM is updated', () => {
++    const r = f('crm-reminder');
++    expect(lintFlow(r)).toEqual([]);
++    const trig = JSON.stringify(def(r).triggers);
++    expect(trig).toContain('"hours":["9","14"]');
++    expect(trig).toContain('Friday');
++    expect(trig).not.toContain('Saturday');
++    expect(JSON.stringify(findAction(r, 'List_crm_pending'))).toContain('pbs_crmpending eq true');
++    expect(JSON.stringify(r)).toContain('PostCardToConversation');
++    expect(JSON.stringify(flow('crm-reminder'))).toContain('Notify_banker_crm_reminder');
++  });
++
++  it('is only built when the app writes CRM', () => {
++    const flowMode = buildAllFlows({ mailboxMode: 'personal', crmWriteBy: 'flow', crmOrgUrl: 'https://x.crm11.dynamics.com' });
++    expect(flowMode.some((x) => x.key === 'crm-reminder')).toBe(false);
++    expect(JSON.stringify(flowMode.find((x) => x.key === 'book-meeting'))).not.toContain('please open the app');
++  });
++});
+diff --git a/shared/src/schema.ts b/shared/src/schema.ts
+index 47b2cd4..2bf855b 100644
+--- a/shared/src/schema.ts
++++ b/shared/src/schema.ts
+@@ -202,6 +202,8 @@ export const MeetingRequest = {
+     eventId: p('eventid'),
+     previousEventId: p('previouseventid'),
+     roomEmail: p('roomemail'),
++    /** The booked room's reply to the invitation: accepted, tentative or declined. Empty until it replies, and cleared when the room changes. */
++    roomResponse: p('roomresponse'),
+     joinUrl: p('joinurl'),
+     bookedOn: p('bookedon'),
+     /** The Appointment mirrored in CRM for the booked meeting. */
+@@ -315,6 +317,7 @@ export const Tables: TableDef[] = [
+       text('eventid', 'Event id', 500),
+       text('previouseventid', 'Previous event id', 500, 'Set when rescheduling; cancelled once the new meeting is booked'),
+       text('roomemail', 'Room email', 320),
++      text('roomresponse', 'Room response', 20, 'The booked room\'s reply to the invitation: accepted, tentative or declined'),
+       text('joinurl', 'Video call link', 2000),
+       date('bookedon', 'Booked on'),
+       text('crmappointmentid', 'CRM appointment id', 100, 'The Appointment created in CRM for the booked meeting'),
