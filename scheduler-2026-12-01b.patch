@@ -1,0 +1,557 @@
+diff --git a/HANDOVER.md b/HANDOVER.md
+index f6be10c..88368e9 100644
+--- a/HANDOVER.md
++++ b/HANDOVER.md
+@@ -60,4 +60,4 @@ Unzip, open the folder in VS Code, start a Copilot agent-mode chat and paste:
+ | `app/` | The code app (React + TypeScript): Tracker (landing page), New meeting, Check calendars, Review email. Runs on sample data with `npm run dev` |
+ | `.github/copilot-instructions.md` | Rules for Copilot |
+ 
+-**Status:** 185 automated tests pass, and every screen and the customer email have been checked in a browser with sample data. Nothing has run against a real tenant yet; the README lists what to confirm in the POC.
++**Status:** 190 automated tests pass, and every screen and the customer email have been checked in a browser with sample data. Nothing has run against a real tenant yet; the README lists what to confirm in the POC.
+diff --git a/README.md b/README.md
+index 532ebec..6eaeb9b 100644
+--- a/README.md
++++ b/README.md
+@@ -164,7 +164,7 @@ Every meeting is booked **15 minutes longer** than its type (`bufferMinutes` in
+ 
+ ## Adding people
+ 
+-- **Add someone from the bank** searches your organisation's directory through the Office 365 Users connector, in every mode. They're included in the free/busy check, the holds and the invitation.
++- **Add someone from the bank** searches your organisation's directory through the Office 365 Users connector, in every mode. They're included in the free/busy check, the holds and the invitation. Each colleague has a **Must be free** checkbox, ticked by default: untick it for someone who'll move things, and they're still invited but their calendar no longer decides the times. The panel says who the times are free for and who isn't checked.
+ - **Connections in CRM** are copied in with one click (**Copy in**); each shows its relationship and address. Who is copied in is listed on New meeting, on **Review email** (name, relationship, address) and on the request in the tracker (**Copied in (Cc)**). A connection with no email address in CRM can't be copied in.
+ - **Add a guest by email** for anyone else (copied and invited).
+ - **Until CRM access**, the customer search uses the directory: pick a colleague to play the client (one email address, no connections), then add the partner and lead partner with **Add someone from the bank**. The header shows "Stand-in customers".
+@@ -172,7 +172,7 @@ Every meeting is booked **15 minutes longer** than its type (`bufferMinutes` in
+ ## 4. When CRM access arrives
+ 
+ 1. Create a Dataverse connection with an account that can read CRM, and set `VITE_CRM_ORG_URL`. The same connector service is used; only the org URL changes.
+-2. 👤 Confirm the column names in `app/src/data/live/crmMapping.ts`: the email columns and their labels, the address, how a connection's relationship is stored. **The partner and lead partner fields are placeholders.** If coverage is modelled as access teams, connection roles or a coverage table, replace `loadCoverage()` in `liveAdapters.ts`. Nothing else changes.
++2. 👤 Confirm the column names in `app/src/data/live/crmMapping.ts`: the email columns and their labels, the address, how a connection's relationship is stored. **The lead partner is mapped (`_chc_leadpartner_value`); the partner is not yet.** The partner must come from the *Known to Partner* section of the contact form; the relationship manager is not the partner (see the TODO in `crmMapping.ts`). If coverage is modelled as access teams, connection roles or a coverage table, replace `loadCoverage()` in `liveAdapters.ts`. Nothing else changes.
+ 3. Add a button on the CRM account form that opens the app with `?page=new`.
+ 4. **CRM Appointments are written by the app, as the banker** (DD-11; there is no service account for CRM). The booking and cancel flows only set *CRM update pending* and post the banker a Teams card from the Flow bot with **Open in app** (it opens `pbs_AppUrl?request=<id>`), or an email when Teams isn't connected. **This is temporary**, while we explore letting the service account update the Appointment on the banker's behalf; every card says so. Until the banker opens the app, the *CRM reminder* flow nudges them again on working days at 09:00 and 14:00. When the banker opens the app, it creates or cancels the Appointment with their own Dataverse connection and the request shows **In CRM, in your name**. If it fails (usually a missing permission) the request shows *Not yet in CRM* with the reason and **Update CRM now**. 👤 Bankers need create and write on Appointment and read on Contact, Relationship Plan and the Meeting Type option set in CRM. The card needs the optional Teams connection (`connections.teams`) and `pbs_AppUrl`; without them the banker just sees *Not yet in CRM* next time they open the app. `"crmWriteBy": "flow"` in `pbs.config.json` restores the old flow-written CRM (needs `crmOrgUrl` and a flow connection that may write CRM); `"off"` writes nothing.
+ 5. For production, install the solution **in the CRM environment** (managed, via pipelines), so the Meeting Request table can have a real lookup to Account.
+@@ -180,7 +180,7 @@ Every meeting is booked **15 minutes longer** than its type (`bufferMinutes` in
+ ## What has and hasn't been verified
+ 
+ **Verified here:**
+-- 185 automated tests, including a flow linter that parses every expression and checks every reference in all eleven flows (both mailbox modes), and the full lifecycle in the simulator: send → click → booked; words added → needs review → book this; none work → new times; reply by number; unclear reply → record choice; no reply by the reply-by date → expired; decline → cancelled; remind; cancel; CRM written by the app as the banker after booking and cancelling (and left alone for a colleague's request).
++- 190 automated tests, including a flow linter that parses every expression and checks every reference in all eleven flows (both mailbox modes), and the full lifecycle in the simulator: send → click → booked; words added → needs review → book this; none work → new times; reply by number; unclear reply → record choice; no reply by the reply-by date → expired; decline → cancelled; remind; cancel; CRM written by the app as the banker after booking and cancelling (and left alone for a colleague's request).
+ - The flows' reply rules, added-text check and working-day count match the app's exactly (parity tests), and the flow email is the shared template in the app's brand. No flow has an HTTP trigger.
+ - A browser walkthrough of every screen at desktop and phone width, and the customer email at phone width.
+ 
+@@ -188,7 +188,7 @@ Every meeting is booked **15 minutes longer** than its type (`bufferMinutes` in
+ 
+ - **Added-text check** compares the text above the card with the first line we wrote, ignoring case and whitespace. If a mail client changes the dash or the wording of that line, the reply goes to Needs review (safe, but check it in the POC with Outlook, Gmail and Apple Mail).
+ - **Teams meetings** use Outlook's *Send an HTTP request* (to Microsoft Graph), operation `HttpRequest`. That's the least certain operation id; `flows:verify` checks it. If it's blocked, create the Teams meeting with the Teams connector instead.
+-- **Check calendars** in the app calls Graph `getSchedule` through the same Outlook operation. If the generated service's parameter order differs, adjust `HttpRequest` in `app/src/data/live/liveAdapters.ts`.
++- **The three best times and Check calendars** both use Graph `getSchedule` (free/busy) through the same Outlook operation, so they always agree. Times are offered on weekdays within `workingDay` (09:00–17:30), on the half hour, for the meeting length plus cleaning; tentative entries block a time unless `tentativeIsBusy` is false. A calendar that can't be read is named in an error, never silently dropped. Outlook's *find meeting times* is only a fallback where `getSchedule` doesn't work in the tenant. If the generated service's parameter order differs, adjust `HttpRequest` in `app/src/data/live/liveAdapters.ts`.
+ - **Reply-by date** counts Mon–Fri only; bank holidays are not skipped. The banker can move the date on Review email.
+ - **Room mailboxes** must auto-accept, and the connection owner must be able to see their free/busy.
+ - **Room changes by front of house** are picked up only when they edit the invitation in the service account's calendar, so front of house needs edit (delegate) rights on that calendar. A room booked separately, or changed by phone, isn't seen. Meetings the banker organises aren't watched. *Get event (V3)* (`V3CalendarGetItem`) and its field names (`requiredAttendees`, `resourceAttendees`, `startWithTimeZone`) are checked by `flows:verify`.
+diff --git a/app/src/config.ts b/app/src/config.ts
+index 4597dae..0debdff 100644
+--- a/app/src/config.ts
++++ b/app/src/config.ts
+@@ -29,6 +29,8 @@ export const config = {
+   bankerTimeZone: 'Europe/London',
+   bankerWindowsTimeZone: 'GMT Standard Time',
+   workingDay: { startHour: 9, startMinute: 0, endHour: 17, endMinute: 30 },
++  /** Tentative entries (including other requests' holds) block a time. Set false to offer times over tentative entries. */
++  tentativeIsBusy: true,
+   meetingTypes: [
+     { label: 'Annual review', minutes: 60 },
+     { label: 'Portfolio update', minutes: 45 },
+diff --git a/app/src/data/live/crmMapping.ts b/app/src/data/live/crmMapping.ts
+index 670dcca..a66e502 100644
+--- a/app/src/data/live/crmMapping.ts
++++ b/app/src/data/live/crmMapping.ts
+@@ -52,11 +52,23 @@ export const CrmMapping = {
+     { reason: 'Partner' as const, lookup: '_chc_previousleadpartner_value' },
+     { reason: 'Lead partner' as const, lookup: '_chc_leadpartner_value' },
+   ],
+-  /** Contact-level coverage fields used by pre-live CRM. */
++  /**
++   * Contact-level coverage fields used by pre-live CRM.
++   *
++   * The relationship manager is NOT the partner: it was mapped here as a stand-in and
++   * showed the RM under "Partner". Removed (bug reported 1 Dec 2026).
++   *
++   * TODO(CRM column): "Partner" must come from the "Known to Partner" section of the
++   * contact form. Find the field behind it (open the contact form's designer, or set VITE_DEBUG_CRM_COVERAGE=true, which logs
++   * every coverage lookup the app reads to the browser console) and add it
++   * here as { reason: 'Partner', lookup: '_<logicalname>_value' }. If that section is a
++   * subgrid of connections, leave this list alone and put its role name in
++   * coverageConnections.roleKeywords.Partner instead. Then decide whether the
++   * previous lead partner should still count as a partner (it probably shouldn't).
++   */
+   contactCoverage: [
+     { reason: 'Lead partner' as const, lookup: '_chc_leadpartner_value' },
+     { reason: 'Partner' as const, lookup: '_chc_previousleadpartner_value' },
+-    { reason: 'Partner' as const, lookup: '_chc_relationshipmanager_value' },
+   ],
+   /**
+    * Optional connection-based coverage model. If connections exist on account
+diff --git a/app/src/data/live/liveAdapters.ts b/app/src/data/live/liveAdapters.ts
+index 31f833a..cb093d6 100644
+--- a/app/src/data/live/liveAdapters.ts
++++ b/app/src/data/live/liveAdapters.ts
+@@ -2,6 +2,7 @@ import type { OutgoingEmail } from '../../domain/customerEmail';
+ import { getContext } from '@microsoft/power-apps/app';
+ import type { Slot } from '@pbs/shared';
+ import { config } from '../../config';
++import { freeSlotsFromBusy } from '../../domain/freeSlots';
+ import { displayName, firstOf } from '../../lib/format';
+ import type { CustomerDetail, CustomerEmail, Schedule } from '../../domain/types';
+ import type { AvailabilityService, CustomerDirectory, Identity, Mailer } from '../ports';
+@@ -434,10 +435,43 @@ export class OutlookAvailability implements AvailabilityService {
+     return rows;
+   }
+ 
++  /**
++   * The times when every attendee is free, from the same free/busy (Graph getSchedule) that
++   * Check calendars shows, so the two always agree. A calendar that can't be read is named
++   * in the error rather than silently removing times. Outlook's "find meeting times" is used
++   * only where getSchedule isn't available in this tenant (see daySchedule).
++   */
+   async freeSlots(q: { attendees: string[]; durationMinutes: number; from: Date; to: Date }): Promise<Slot[]> {
+-    const svc = await outlook();
+     const attendees = [...new Set(q.attendees.map((a) => a.trim()).filter((a) => a && isEmail(a)))];
+     if (!attendees.length) return [];
++    if (this.useFindMeetingTimesDayFallback) return this.freeSlotsViaFindMeetingTimes({ ...q, attendees });
++
++    const first = new Date(q.from);
++    first.setHours(0, 0, 0, 0);
++    const last = new Date(q.to);
++    last.setHours(23, 59, 0, 0);
++    const busy: Array<{ start: Date; end: Date }> = [];
++    const unreadable = new Map<string, string>();
++    // getSchedule takes up to 62 days; two weeks a call keeps each answer small.
++    for (let start = new Date(first); start < last; start = new Date(start.getTime() + 14 * 86_400_000)) {
++      const end = new Date(Math.min(last.getTime(), start.getTime() + 14 * 86_400_000));
++      const rows = await this.schedules(attendees, start, end);
++      if (this.useFindMeetingTimesDayFallback) return this.freeSlotsViaFindMeetingTimes({ ...q, attendees });
++      for (const r of rows) {
++        if (r.error) unreadable.set(r.email, r.error);
++        for (const i of r.items) if (i.status === 'busy' || i.status === 'oof' || (i.status === 'tentative' && config.tentativeIsBusy)) busy.push(i);
++      }
++    }
++    if (unreadable.size) {
++      const who = [...unreadable.keys()].join(', ');
++      throw new Error(`Couldn't read the calendar of ${who} (${[...unreadable.values()][0]}). Untick "Must be free" for them to find times without it, or try again.`);
++    }
++    return freeSlotsFromBusy({ busy, from: q.from, to: q.to, durationMinutes: q.durationMinutes, workingDay: config.workingDay });
++  }
++
++  /** Fallback: Outlook's "find meeting times", one call per day. A day that fails is skipped, not the whole search. */
++  private async freeSlotsViaFindMeetingTimes(q: { attendees: string[]; durationMinutes: number; from: Date; to: Date }): Promise<Slot[]> {
++    const svc = await outlook();
+     const days: Array<[Date, Date]> = [];
+     const { startHour, startMinute, endHour, endMinute } = config.workingDay;
+     for (const cursor = new Date(q.from); cursor <= q.to; cursor.setDate(cursor.getDate() + 1)) {
+@@ -449,19 +483,21 @@ export class OutlookAvailability implements AvailabilityService {
+       if (e.getTime() > Date.now()) days.push([new Date(Math.max(s.getTime(), Date.now())), e]);
+     }
+     const results: Slot[] = [];
++    let failed = 0;
++    let lastError = '';
+     for (let i = 0; i < days.length; i += 4) {
+-      const batch = await Promise.all(
++      const batch = await Promise.allSettled(
+         days.slice(i, i + 4).map(async ([start, end]) => {
+           const res = unwrap(
+             await svc.FindMeetingTimes_V2({
+-              RequiredAttendees: attendees.join(';'),
++              RequiredAttendees: q.attendees.join(';'),
+               MeetingDuration: q.durationMinutes,
+               Start: start.toISOString(),
+               End: end.toISOString(),
+-              MaxCandidates: 8,
++              MaxCandidates: 20,
+               MinimumAttendeePercentage: 100,
+               IsOrganizerOptional: false,
+-              ActivityDomain: 'Work',
++              ActivityDomain: 'Unrestricted',
+             }),
+           );
+           return (res.meetingTimeSuggestions ?? [])
+@@ -469,8 +505,15 @@ export class OutlookAvailability implements AvailabilityService {
+             .filter((x): x is Slot => !!x.start && !!x.end);
+         }),
+       );
+-      results.push(...batch.flat());
++      for (const r of batch) {
++        if (r.status === 'fulfilled') results.push(...r.value);
++        else {
++          failed += 1;
++          lastError = (r.reason as Error)?.message ?? 'Calendar service failed';
++        }
++      }
+     }
++    if (failed && failed === days.length) throw new Error(`Couldn't check calendars: ${lastError}`);
+     return results;
+   }
+ 
+@@ -484,8 +527,18 @@ export class OutlookAvailability implements AvailabilityService {
+       const fallback = await this.dayScheduleViaFindMeetingTimes({ emails, day: q.day });
+       return [...fallback, ...invalid.map((email) => ({ email, items: [], error: 'Invalid email address' }))];
+     }
+-    const svc = await outlook();
+     const { start, end } = this.dayWindow(q.day);
++    const rows = await this.schedules(emails, start, end);
++    if (this.useFindMeetingTimesDayFallback) {
++      const fallback = await this.dayScheduleViaFindMeetingTimes({ emails, day: q.day });
++      return [...fallback, ...invalid.map((email) => ({ email, items: [], error: 'Invalid email address' }))];
++    }
++    return [...rows, ...invalid.map((email) => ({ email, items: [], error: 'Invalid email address' }))];
++  }
++
++  /** Graph getSchedule for `emails` between `start` and `end`. Sets the fallback flag where this tenant can't run it. */
++  private async schedules(emails: string[], start: Date, end: Date): Promise<Schedule[]> {
++    const svc = await outlook();
+     const body = JSON.stringify({
+       schedules: emails,
+       startTime: { dateTime: start.toISOString().slice(0, 19), timeZone: 'UTC' },
+@@ -506,10 +559,9 @@ export class OutlookAvailability implements AvailabilityService {
+       const raw = (e as Error).message || 'Calendar service failed';
+       if (/atob|decoded is not correctly encoded/i.test(raw)) {
+         this.useFindMeetingTimesDayFallback = true;
+-        const fallback = await this.dayScheduleViaFindMeetingTimes({ emails, day: q.day });
+-        return [...fallback, ...invalid.map((email) => ({ email, items: [], error: 'Invalid email address' }))];
++        return [];
+       }
+-      return [...emails.map((email) => ({ email, items: [], error: raw })), ...invalid.map((email) => ({ email, items: [], error: 'Invalid email address' }))];
++      return emails.map((email) => ({ email, items: [], error: raw }));
+     }
+     const resolved = emails.map((email) => {
+       const hit = res.value?.find((v) => v.scheduleId?.toLowerCase() === email.toLowerCase());
+@@ -536,7 +588,7 @@ export class OutlookAvailability implements AvailabilityService {
+           }),
+       };
+     });
+-    return [...resolved, ...invalid.map((email) => ({ email, items: [], error: 'Invalid email address' }))];
++    return resolved;
+   }
+ }
+ 
+diff --git a/b/app/src/domain/freeSlots.test.ts b/app/src/domain/freeSlots.test.ts
+new file mode 100644
+index 0000000..ffc959e
+--- /dev/null
++++ b/app/src/domain/freeSlots.test.ts
+@@ -0,0 +1,63 @@
++import { describe, expect, it } from 'vitest';
++import { freeSlotsFromBusy } from './freeSlots';
++
++const WD = { startHour: 9, startMinute: 0, endHour: 17, endMinute: 30 };
++// Monday 11 November 2030, local time.
++const at = (d: number, h: number, m = 0) => new Date(2030, 10, d, h, m);
++const NOW = at(1, 8);
++const times = (slots: Array<{ start: Date }>) => slots.map((s) => `${s.start.getDate()} ${String(s.start.getHours()).padStart(2, '0')}:${String(s.start.getMinutes()).padStart(2, '0')}`);
++
++describe('free slots from free/busy (same data as Check calendars)', () => {
++  it('an empty day gives every half-hour start that fits before the end of the working day', () => {
++    const s = freeSlotsFromBusy({ busy: [], from: at(11, 0), to: at(11, 0), durationMinutes: 75, workingDay: WD, now: NOW });
++    expect(times(s)[0]).toBe('11 09:00');
++    expect(times(s).at(-1)).toBe('11 16:00'); // 16:00 + 75 min = 17:15; 16:30 would end 17:45
++    expect(s).toHaveLength(15);
++  });
++
++  it('a busy hour removes every start that would overlap it, and nothing else', () => {
++    const s = freeSlotsFromBusy({ busy: [{ start: at(11, 11), end: at(11, 12) }], from: at(11, 0), to: at(11, 0), durationMinutes: 75, workingDay: WD, now: NOW });
++    expect(times(s)).not.toContain('11 10:00'); // would run to 11:15
++    expect(times(s)).toContain('11 09:30'); // ends 10:45
++    expect(times(s)).toContain('11 12:00');
++    expect(times(s)).not.toContain('11 11:30');
++  });
++
++  it('back-to-back meetings leave the exact gap between them', () => {
++    const s = freeSlotsFromBusy({
++      busy: [
++        { start: at(11, 9), end: at(11, 13) },
++        { start: at(11, 14, 15), end: at(11, 17, 30) },
++      ],
++      from: at(11, 0),
++      to: at(11, 0),
++      durationMinutes: 75,
++      workingDay: WD,
++      now: NOW,
++    });
++    expect(times(s)).toEqual(['11 13:00']);
++  });
++
++  it('weekends and the past are skipped', () => {
++    const s = freeSlotsFromBusy({ busy: [], from: at(15, 0), to: at(18, 0), durationMinutes: 60, workingDay: WD, now: at(15, 12, 10) });
++    const days = new Set(s.map((x) => x.start.getDate()));
++    expect(days).toEqual(new Set([15, 18])); // Friday afternoon and Monday
++    expect(times(s)[0]).toBe('15 12:30');
++  });
++
++  it('many people: everyone\'s busy times are merged', () => {
++    const s = freeSlotsFromBusy({
++      busy: [
++        { start: at(11, 9), end: at(11, 12) }, // you
++        { start: at(11, 12), end: at(11, 15) }, // partner
++        { start: at(11, 15), end: at(11, 16) }, // colleague
++      ],
++      from: at(11, 0),
++      to: at(11, 0),
++      durationMinutes: 60,
++      workingDay: WD,
++      now: NOW,
++    });
++    expect(times(s)).toEqual(['11 16:00', '11 16:30']);
++  });
++});
+diff --git a/b/app/src/domain/freeSlots.ts b/app/src/domain/freeSlots.ts
+new file mode 100644
+index 0000000..fa29685
+--- /dev/null
++++ b/app/src/domain/freeSlots.ts
+@@ -0,0 +1,50 @@
++import type { Slot } from '@pbs/shared';
++
++export interface WorkingDay {
++  startHour: number;
++  startMinute: number;
++  endHour: number;
++  endMinute: number;
++}
++
++/**
++ * Every start time, on a fixed grid, when a meeting of `durationMinutes` fits inside working
++ * hours on a weekday and overlaps none of the `busy` intervals (everyone's, merged).
++ *
++ * This replaces Outlook's "find meeting times" for the three best times. That service
++ * only returns times it is fully confident about, so a colleague whose calendar it can't
++ * read, or a tentative hold, quietly removed whole days, while Check calendars (which reads
++ * the same free/busy as this) showed everyone free. Using one source for both keeps them in step.
++ */
++export function freeSlotsFromBusy(q: {
++  busy: Array<{ start: Date; end: Date }>;
++  from: Date;
++  to: Date;
++  durationMinutes: number;
++  workingDay: WorkingDay;
++  now?: Date;
++  /** Start times fall on this grid (minutes past the hour). */
++  stepMinutes?: number;
++}): Slot[] {
++  const step = (q.stepMinutes ?? 30) * 60_000;
++  const len = q.durationMinutes * 60_000;
++  const now = (q.now ?? new Date()).getTime();
++  const busy = [...q.busy].filter((b) => b.end > b.start).sort((a, b) => a.start.getTime() - b.start.getTime());
++  const out: Slot[] = [];
++  const day = new Date(q.from);
++  day.setHours(0, 0, 0, 0);
++  for (; day <= q.to; day.setDate(day.getDate() + 1)) {
++    if (day.getDay() === 0 || day.getDay() === 6) continue;
++    const open = new Date(day);
++    open.setHours(q.workingDay.startHour, q.workingDay.startMinute, 0, 0);
++    const close = new Date(day);
++    close.setHours(q.workingDay.endHour, q.workingDay.endMinute, 0, 0);
++    for (let s = open.getTime(); s + len <= close.getTime(); s += step) {
++      if (s < now || s < q.from.getTime() || s + len > q.to.getTime() + 86_400_000) continue;
++      const e = s + len;
++      if (busy.some((b) => b.start.getTime() < e && b.end.getTime() > s)) continue;
++      out.push({ start: new Date(s), end: new Date(e) });
++    }
++  }
++  return out;
++}
+diff --git a/app/src/features/meeting/CheckCalendars.tsx b/app/src/features/meeting/CheckCalendars.tsx
+index 6564e62..d52ed96 100644
+--- a/app/src/features/meeting/CheckCalendars.tsx
++++ b/app/src/features/meeting/CheckCalendars.tsx
+@@ -1,5 +1,6 @@
+ import type { Slot } from '@pbs/shared';
+ import { useEffect, useId, useRef, useState } from 'react';
++import { config } from '../../config';
+ import { useServices } from '../../data';
+ import { roomName } from '../../domain/describe';
+ import type { Schedule } from '../../domain/types';
+@@ -10,10 +11,14 @@ export interface CalendarRow {
+   email: string;
+   name: string;
+   role: string;
++  /** "Must be free" unticked: their calendar is shown but doesn't decide the times. */
++  notRequired?: boolean;
+ }
+ 
+ const START_H = 8;
+ const HOURS = 10;
++const offStart = ((config.workingDay.startHour + config.workingDay.startMinute / 60 - START_H) / HOURS) * 100;
++const offEnd = ((config.workingDay.endHour + config.workingDay.endMinute / 60 - START_H) / HOURS) * 100;
+ const pct = (d: Date, day: Date) => {
+   const base = new Date(day);
+   base.setHours(START_H, 0, 0, 0);
+@@ -131,6 +136,9 @@ export function CheckCalendars({
+                     <span className="role ellipsis">{r.role}</span>
+                   </span>
+                   <div className="tl-track">
++                    {/* Outside working hours: no times are offered there, even when everyone is free. */}
++                    <span className="tl-off" style={{ left: 0, width: `${offStart}%` }} aria-hidden="true" />
++                    <span className="tl-off" style={{ left: `${offEnd}%`, right: 0 }} aria-hidden="true" />
+                     {!schedules && !error && <span className="tl-loading">Loading…</span>}
+                     {s?.error && <span className="tl-loading error-text">Couldn’t read: {s.error}</span>}
+                     {s?.items.map((i, k) => {
+@@ -171,6 +179,10 @@ export function CheckCalendars({
+               <i className="sw proposed" />
+               Proposed
+             </span>
++            <span>
++              <i className="sw off" />
++              Outside working hours: no times offered
++            </span>
+             <span>📍 Away from the office that day</span>
+             <span>Meeting names show where the calendar shares details; private meetings never do.</span>
+           </div>
+@@ -182,13 +194,13 @@ export function CheckCalendars({
+           <span className="eyebrow">What was checked</span>
+           <div className="checks">
+             {people.map((r) => {
+-              const busy = clash(r.email);
++              const busy = clash(r.email) && !r.notRequired;
+               const unknown = !schedules || !!scheduleOf(r.email)?.error;
+               const away = scheduleOf(r.email)?.items.find((i) => i.away);
+               return (
+                 <span key={r.email} className={`check-line ${busy ? 'bad' : unknown ? 'unknown' : away ? 'unknown' : 'ok'}`}>
+                   {busy || away ? <Alert /> : <Check />}
+-                  {r.name} {unknown ? '— not checked yet' : busy ? 'is busy' : 'is free'}
++                  {r.name} {unknown ? '— not checked yet' : r.notRequired ? (clash(r.email) ? 'is busy, but doesn’t need to be free' : 'is free (doesn’t need to be)') : busy ? 'is busy' : 'is free'}
+                   {!unknown && away ? ` · in ${away.location} at ${fmtTime(away.start)}` : ''}
+                 </span>
+               );
+diff --git a/app/src/features/meeting/NewMeetingPage.tsx b/app/src/features/meeting/NewMeetingPage.tsx
+index 611f236..a47066c 100644
+--- a/app/src/features/meeting/NewMeetingPage.tsx
++++ b/app/src/features/meeting/NewMeetingPage.tsx
+@@ -503,7 +503,7 @@ export function NewMeetingPage({
+                 >
+                   {on ? 'Invited' : 'Invite'}
+                 </button>
+-                {on && <BusyToggle email={p.email} set={canBeBusy} onChange={setCanBeBusy} />}
++                {on && <BusyToggle email={p.email} name={firstOf(p.name)} set={canBeBusy} onChange={setCanBeBusy} />}
+               </div>
+             );
+           })}
+@@ -514,7 +514,7 @@ export function NewMeetingPage({
+                 <span className="nm">{p.name}</span>
+                 <span className="rl ellipsis">{p.role}</span>
+               </span>
+-              <BusyToggle email={p.email} set={canBeBusy} onChange={setCanBeBusy} />
++              <BusyToggle email={p.email} name={firstOf(p.name)} set={canBeBusy} onChange={setCanBeBusy} />
+               <button type="button" className="remove" aria-label={`Remove ${p.name}`} onClick={() => setColleagues(colleagues.filter((c) => c.email !== p.email))}>
+                 ×
+               </button>
+@@ -611,13 +611,29 @@ export function NewMeetingPage({
+             <h2 id={`${id}-x`} className="eyebrow">
+               Three best times
+             </h2>
+-            <span className="small muted">{three.loading ? 'Checking calendars…' : customer ? `${listNames(['You', ...internalPeople.filter((p) => !canBeBusy.has(p.email)).map((p) => firstOf(p.name))])} checked` : ''}</span>
++            <span className="small muted">
++              {three.loading
++                ? 'Checking calendars…'
++                : customer
++                  ? `Free for ${listNames(['you', ...internalPeople.filter((p) => !canBeBusy.has(p.email)).map((p) => firstOf(p.name))])}${
++                      internalPeople.some((p) => canBeBusy.has(p.email))
++                        ? ` · not checked: ${listNames(internalPeople.filter((p) => canBeBusy.has(p.email)).map((p) => firstOf(p.name)))}`
++                        : ''
++                    }`
++                  : ''}
++            </span>
+           </div>
+           <ErrorBox>{three.error}</ErrorBox>
+           <div className="tiles">
+             {!customer && <div className="tile empty">Choose a customer to see the best times.</div>}
+             {customer && !three.loading && !three.times.length && datesValid && (
+-              <div className="tile empty">No time when everyone is free in these dates. Widen the dates or invite fewer people.</div>
++              <div className="tile empty">No time when everyone is free in these dates. Widen the dates, or untick “Must be free” for anyone who can move things.</div>
++            )}
++            {customer && !three.loading && three.times.length > 0 && three.times.length < 3 && (
++              <p className="small" role="note" style={{ margin: 0, color: 'var(--ink-2)' }}>
++                Only {three.times.length} time{three.times.length === 1 ? '' : 's'} fit. Times are looked for on weekdays, {hhmm(config.workingDay.startHour, config.workingDay.startMinute)}–
++                {hhmm(config.workingDay.endHour, config.workingDay.endMinute)}, {meetingType.minutes} minutes long (including {config.bufferMinutes} minutes for cleaning), at least two hours apart. Widen the dates, or untick “Must be free” for anyone who can move things.
++              </p>
+             )}
+             {three.times.map((t, i) => (
+               <div key={t.start.toISOString()} className="tile" aria-busy={three.loading}>
+@@ -700,7 +716,7 @@ export function NewMeetingPage({
+         <CheckCalendars
+           times={three.times}
+           initial={Math.min(view.option, three.times.length - 1)}
+-          people={[{ email: me.email, name: me.name, role: 'You · organiser' }, ...internalPeople.map((p) => ({ email: p.email, name: p.name, role: p.role }))]}
++          people={[{ email: me.email, name: me.name, role: 'You · organiser' }, ...internalPeople.map((p) => ({ email: p.email, name: p.name, role: p.role, notRequired: canBeBusy.has(p.email) }))]}
+           rooms={location === 'office' ? services.availability.rooms : []}
+           timeZone={tz}
+           customerSide={`${listNames([firstName, ...invitedConnections.map((x) => x.name.split(' ')[0]!)])}’s calendars aren’t visible to the bank. These times are inside the dates ${firstName} gave you${rangeStart && rangeEnd ? ` (${fmtDay(rangeStart)} – ${fmtDay(rangeEnd)})` : ''}.`}
+@@ -713,27 +729,33 @@ export function NewMeetingPage({
+   );
+ }
+ 
+-/** "Must be free" / "Can be busy" for one colleague (e.g. a partner who'll move things). */
+-function BusyToggle({ email, set, onChange }: { email: string; set: Set<string>; onChange: (s: Set<string>) => void }) {
+-  const busy = set.has(email);
++/**
++ * "Must be free" for one colleague, as a plain checkbox: ticked (the default) means times are
++ * only offered when they're free; unticked means they're invited but their calendar isn't
++ * checked (e.g. a partner who'll move things). Replaces a pill whose label flipped between
++ * "Must be free" and "Can be busy", which users found hard to read: was it the state or the action?
++ */
++function BusyToggle({ email, name, set, onChange }: { email: string; name: string; set: Set<string>; onChange: (s: Set<string>) => void }) {
++  const mustBeFree = !set.has(email);
+   return (
+-    <button
+-      type="button"
+-      className="pill"
+-      aria-pressed={busy}
+-      title={busy ? 'Their calendar is ignored when finding and booking times' : 'Times are only offered when they are free'}
+-      onClick={() => {
+-        const next = new Set(set);
+-        if (busy) next.delete(email);
+-        else next.add(email);
+-        onChange(next);
+-      }}
+-    >
+-      {busy ? 'Can be busy' : 'Must be free'}
+-    </button>
++    <label className="must-free" title={mustBeFree ? `Times are only offered when ${name} is free` : `${name} is invited, but their calendar isn't checked`}>
++      <input
++        type="checkbox"
++        checked={mustBeFree}
++        onChange={() => {
++          const next = new Set(set);
++          if (mustBeFree) next.add(email);
++          else next.delete(email);
++          onChange(next);
++        }}
++      />
++      Must be free
++    </label>
+   );
+ }
+ 
++const hhmm = (h: number, m: number) => `${String(h).padStart(2, '0')}:${String(m).padStart(2, '0')}`;
++
+ /** One part of a date in the customer's time zone, for the calendar-leaf tiles. */
+ function leafPart(d: Date, windowsTz: string, o: Intl.DateTimeFormatOptions) {
+   return new Intl.DateTimeFormat('en-GB', { ...o, timeZone: toIana(windowsTz) }).format(d);
+diff --git a/app/src/styles.css b/app/src/styles.css
+index 9b8e031..e0bf945 100644
+--- a/app/src/styles.css
++++ b/app/src/styles.css
+@@ -122,6 +122,8 @@ a { color: var(--teal); }
+ .btn.back { border: 0; background: transparent; color: var(--teal); padding: 0; height: auto; align-self: flex-start; font-size: 13px; }
+ .pill { height: 30px; padding: 0 11px; border-radius: 15px; border: 1px solid var(--line-strong); background: #fff; color: var(--ink); font-size: 12.5px; font-weight: 700; flex-shrink: 0; }
+ .pill[aria-pressed='true'] { background: var(--teal); border-color: var(--teal); color: #fff; }
++.must-free { display: inline-flex; align-items: center; gap: 6px; font-size: 12.5px; font-weight: 600; color: var(--ink); white-space: nowrap; cursor: pointer; flex-shrink: 0; }
++.must-free input { width: 16px; height: 16px; accent-color: var(--teal); margin: 0; }
+ .field { display: flex; flex-direction: column; gap: 4px; }
+ .field > label, .label { font-size: 12px; color: var(--ink-3); }
+ .input { height: 38px; padding: 0 10px; border: 1px solid var(--line-strong); border-radius: var(--radius); background: #fff; font-size: 14px; width: 100%; }
+@@ -277,3 +279,6 @@ fieldset.plain legend { padding: 0 0 4px; }
+   .foot { margin: 0 -16px; padding: 10px 16px; flex-wrap: wrap; }
+   .display { font-size: 24px; }
+ }
++
++.tl-off { position: absolute; top: 0; bottom: 0; background: repeating-linear-gradient(135deg, rgba(0,0,0,.05) 0 6px, transparent 6px 12px); pointer-events: none; }
++.sw.off { background: repeating-linear-gradient(135deg, rgba(0,0,0,.18) 0 3px, transparent 3px 6px); }
