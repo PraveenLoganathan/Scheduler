@@ -1,0 +1,568 @@
+diff --git a/HANDOVER.md b/HANDOVER.md
+index 88368e9..f08f4ae 100644
+--- a/HANDOVER.md
++++ b/HANDOVER.md
+@@ -60,4 +60,4 @@ Unzip, open the folder in VS Code, start a Copilot agent-mode chat and paste:
+ | `app/` | The code app (React + TypeScript): Tracker (landing page), New meeting, Check calendars, Review email. Runs on sample data with `npm run dev` |
+ | `.github/copilot-instructions.md` | Rules for Copilot |
+ 
+-**Status:** 190 automated tests pass, and every screen and the customer email have been checked in a browser with sample data. Nothing has run against a real tenant yet; the README lists what to confirm in the POC.
++**Status:** 193 automated tests pass, and every screen and the customer email have been checked in a browser with sample data. Nothing has run against a real tenant yet; the README lists what to confirm in the POC.
+diff --git a/README.md b/README.md
+index 6eaeb9b..059e250 100644
+--- a/README.md
++++ b/README.md
+@@ -97,15 +97,15 @@ Run `npm run doctor` at any point: it checks tools, sign-in, config and app wiri
+ 
+ **Prerequisites:** Node LTS; the Power Apps CLI (`npm i -g @microsoft/power-apps-cli`, which gives the `pa` command); code apps enabled on the environment (admin centre → Settings → Product → Features); a Power Apps Premium licence for app users. Sign-in for the scripts uses `az login` if you have it, otherwise a device code. **Steps marked 👤 need a person**; see `.github/copilot-instructions.md`.
+ 
+-1. 👤 **Connections.** The owner of the Dataverse and Outlook connections is whose mailbox and calendar the flows act as in the POC.
++1. 👤 **Connections, created as the service account.** The flows act as whoever owns their Dataverse, Outlook and Teams connections, so sign in as the scheduler's service account (a licensed user with its own mailbox and Power Automate Premium) before creating them. See *Switching to the service account* below if the flows already run under someone else.
+    ```bash
+-   pa auth login
++   pa auth login                # as the service account
+    pa connection create --connector shared_commondataserviceforapps
+    pa connection create --connector shared_office365
+    pa connection create --connector shared_office365users   # the app's people search
+    pa connection list          # copy the connection ids
+    ```
+-2. 👤 **Config.** Copy `pbs.config.example.json` to `pbs.config.json`. Fill in the environment id, the POC org URL and the two flow connection ids. Add room mailboxes to `pbs_RoomCandidates` (semicolon-separated, tried in order), and the bank name, office address and email footer.
++2. 👤 **Config.** Copy `pbs.config.example.json` to `pbs.config.json`. Fill in the environment id, the POC org URL and the two flow connection ids. Add room mailboxes to `pbs_RoomCandidates` (semicolon-separated, tried in order) and put the same list in the app's `VITE_ROOM_CANDIDATES`: the app only offers times when at least one of them is free, and the booking flow takes the first free one. Add the bank name, office address and email footer.
+ 3. **Tables, solution, environment variables, connection references:**
+    ```bash
+    npm run setup:dataverse     # safe to re-run; also upgrades an older install (see below)
+@@ -158,6 +158,17 @@ Use a mailbox you can read as the "customer" (in live mode without CRM, pick any
+ 4. **Reply instead.** Send another; reply "3 please". It books option 3.
+ 5. **Decline.** Decline the invitation from test 2. The meeting is cancelled, the room released, and the tracker shows it under **Needs you**.
+ 
++## Rooms
++
++The banker doesn't choose a room. For office meetings:
++
++- **Finding times:** the app reads the free/busy of every room in `VITE_ROOM_CANDIDATES` (the same list as `pbs_RoomCandidates`). It only offers a time when at least one room is free for the meeting plus cleaning, and prefers times with more than one free.
++- **What the banker sees:** each option shows **Room free**, or **1 room left** in amber when only one is free; that time may be gone before the customer replies.
++- **Check calendars** shows people only, plus a line saying how many rooms are free at that time. The room isn't named, because it isn't chosen yet.
++- **Booking:** when the customer confirms, *Book meeting* re-checks and takes the first free room in the list. If none is free, the request goes to **Conflict** and the banker is told.
++- **After booking:** front of house can move the meeting to another room by editing the invitation. *Watch booked meetings* picks that up.
++- **Not reserved in between:** nothing holds a room between proposal and reply. If rooms turn out to be scarce, the next step is a tentative hold on one free room per option, chosen by the scheduler.
++
+ ## Cleaning time
+ 
+ Every meeting is booked **15 minutes longer** than its type (`bufferMinutes` in `app/src/config.ts`) so the room can be cleaned before the next meeting: a 60-minute annual review is booked for 75 minutes. The times offered, the free/busy check, the holds, the room and the invitation all use the longer length, and the customer's email shows it too. New meeting and Review email say so in bold, and the tracker shows "75 min (incl. 15 min cleaning)".
+@@ -180,7 +191,7 @@ Every meeting is booked **15 minutes longer** than its type (`bufferMinutes` in
+ ## What has and hasn't been verified
+ 
+ **Verified here:**
+-- 190 automated tests, including a flow linter that parses every expression and checks every reference in all eleven flows (both mailbox modes), and the full lifecycle in the simulator: send → click → booked; words added → needs review → book this; none work → new times; reply by number; unclear reply → record choice; no reply by the reply-by date → expired; decline → cancelled; remind; cancel; CRM written by the app as the banker after booking and cancelling (and left alone for a colleague's request).
++- 193 automated tests, including a flow linter that parses every expression and checks every reference in all eleven flows (both mailbox modes), and the full lifecycle in the simulator: send → click → booked; words added → needs review → book this; none work → new times; reply by number; unclear reply → record choice; no reply by the reply-by date → expired; decline → cancelled; remind; cancel; CRM written by the app as the banker after booking and cancelling (and left alone for a colleague's request).
+ - The flows' reply rules, added-text check and working-day count match the app's exactly (parity tests), and the flow email is the shared template in the app's brand. No flow has an HTTP trigger.
+ - A browser walkthrough of every screen at desktop and phone width, and the customer email at phone width.
+ 
+@@ -190,13 +201,44 @@ Every meeting is booked **15 minutes longer** than its type (`bufferMinutes` in
+ - **Teams meetings** use Outlook's *Send an HTTP request* (to Microsoft Graph), operation `HttpRequest`. That's the least certain operation id; `flows:verify` checks it. If it's blocked, create the Teams meeting with the Teams connector instead.
+ - **The three best times and Check calendars** both use Graph `getSchedule` (free/busy) through the same Outlook operation, so they always agree. Times are offered on weekdays within `workingDay` (09:00–17:30), on the half hour, for the meeting length plus cleaning; tentative entries block a time unless `tentativeIsBusy` is false. A calendar that can't be read is named in an error, never silently dropped. Outlook's *find meeting times* is only a fallback where `getSchedule` doesn't work in the tenant. If the generated service's parameter order differs, adjust `HttpRequest` in `app/src/data/live/liveAdapters.ts`.
+ - **Reply-by date** counts Mon–Fri only; bank holidays are not skipped. The banker can move the date on Review email.
+-- **Room mailboxes** must auto-accept, and the connection owner must be able to see their free/busy.
++- **Room mailboxes** must auto-accept. Both the service account (booking) and every banker (finding times in the app) must be able to see their free/busy, which the tenant default usually allows. If a banker can't, the app says it couldn't read the rooms' calendars.
+ - **Room changes by front of house** are picked up only when they edit the invitation in the service account's calendar, so front of house needs edit (delegate) rights on that calendar. A room booked separately, or changed by phone, isn't seen. Meetings the banker organises aren't watched. *Get event (V3)* (`V3CalendarGetItem`) and its field names (`requiredAttendees`, `resourceAttendees`, `startWithTimeZone`) are checked by `flows:verify`.
+ - **Environment variable changes** reach running flows after `npm run flows:deploy`, which turns the flows off and on again.
+ - **Reply parsing** reads the email preview (first ~255 characters). Short replies are the norm; long ones land in Needs review.
+ 
++## Switching to the service account
++
++Until the service account existed, a person's account (Praveen's) stood in for it. To switch, in each environment:
++
++1. 👤 **The account.**
++   - It's a licensed user with its own Exchange mailbox and **Power Automate Premium**: all the flows use Dataverse, which is premium, and automated flows run under their owner's licence.
++   - Give it **Environment Maker** and **Basic User** in the environment.
++   - Front of house needs **edit (delegate) access to its calendar**, to move meetings between rooms.
++2. 👤 **Connections, signed in as the account.**
++   - Run `pa auth login` and `pa connection create` for `shared_commondataserviceforapps`, `shared_office365` and `shared_teams`.
++   - Put the three ids in `pbs.config.json` under `connections`.
++   - **Don't create connection references by hand**. `setup:dataverse` creates and binds the solution's own (`pbs_dataverse`, `pbs_outlook`, `pbs_teams`). Delete any test connection reference made in the maker portal, so flows can't be bound to the wrong one.
++3. **Bind and deploy, signed in as the account.**
++   - Run `az login` (or the device code) as the service account, then `npm run setup:dataverse`, `npm run flows:verify` and `npm run flows:deploy`.
++   - Deploying as the account makes it the **owner** of the flows, so they run under its licence and don't depend on a person.
++   - If someone else must deploy, change each flow's owner to the service account afterwards.
++4. **Settings that name the mailbox.** `pbs_ReplyMailbox` and the app's `VITE_REPLY_MAILBOX` both become the service account's address, with `"mailboxMode": "personal"`. Rebuild and push the app.
++5. **Check.**
++   - In Power Automate, every *PBS -* flow shows the service account as owner, and its connections as the service account's.
++   - Send a test proposal, reply, and confirm:
++     - the invitation's organiser is the service account;
++     - the reply landed in its mailbox;
++     - the request reached **Booked**.
++6. **Retire the stand-in.**
++   - Remove the stand-in's old connections from the environment (they're no longer referenced).
++   - Requests booked while the stand-in was organiser stay in the stand-in's calendar. Cancel and rebook any that are still needed, or leave them to run their course.
++
++**One account per environment.** Never let POC, test and production flows watch the same mailbox: request numbers restart in each environment, so a reply to MR-01004 could be picked up by the wrong one.
++
++The **app** is unaffected: it always runs as the signed-in banker, with their own connections, and only sends the proposal and reminders from their mailbox.
++
+ ## Before production
+ 
+-- Flows are owned by a service account or service principal, with connection references per environment. Move to a shared mailbox with `"mailboxMode": "shared"`.
++- Flows are owned by the environment's service account (see above), with connection references per environment. The service account's own mailbox is the watched mailbox (`"mailboxMode": "personal"`).
+ - The meeting organiser is the flow account's calendar (booking runs after the customer replies, with no banker signed in); the banker is invited. To make the banker the organiser, send via delegation, or move event creation into a Dataverse custom API that calls Microsoft Graph.
+ - ALM: `pac solution export --name PrivateBankScheduling` then `pac solution unpack` into Git; deploy managed to test and prod.
+diff --git a/app/.env.example b/app/.env.example
+index 51e195c..28a4e80 100644
+--- a/app/.env.example
++++ b/app/.env.example
+@@ -17,6 +17,8 @@ VITE_CRM_ORG_URL=
+ VITE_BANK_NAME=[BANK NAME]
+ VITE_OFFICE_NAME=Fleet Street office
+ VITE_EMAIL_FOOTER=[REGULATORY FOOTER]
++# The office's meeting rooms, semicolon-separated: the SAME list as pbs_RoomCandidates. Times are only offered
++# when at least one is free; the booking flow takes the first free one when the customer confirms.
+ VITE_ROOM_CANDIDATES=
+ # Default reply window in working days; must match pbs_ReplyWindowDays.
+ VITE_REPLY_WINDOW_DAYS=5
+diff --git a/app/src/data/live/liveAdapters.ts b/app/src/data/live/liveAdapters.ts
+index cb093d6..4c846f1 100644
+--- a/app/src/data/live/liveAdapters.ts
++++ b/app/src/data/live/liveAdapters.ts
+@@ -441,7 +441,7 @@ export class OutlookAvailability implements AvailabilityService {
+    * in the error rather than silently removing times. Outlook's "find meeting times" is used
+    * only where getSchedule isn't available in this tenant (see daySchedule).
+    */
+-  async freeSlots(q: { attendees: string[]; durationMinutes: number; from: Date; to: Date }): Promise<Slot[]> {
++  async freeSlots(q: { attendees: string[]; durationMinutes: number; from: Date; to: Date; rooms?: string[] }): Promise<Slot[]> {
+     const attendees = [...new Set(q.attendees.map((a) => a.trim()).filter((a) => a && isEmail(a)))];
+     if (!attendees.length) return [];
+     if (this.useFindMeetingTimesDayFallback) return this.freeSlotsViaFindMeetingTimes({ ...q, attendees });
+@@ -452,12 +452,22 @@ export class OutlookAvailability implements AvailabilityService {
+     last.setHours(23, 59, 0, 0);
+     const busy: Array<{ start: Date; end: Date }> = [];
+     const unreadable = new Map<string, string>();
++    // Office meetings: the rooms' free/busy too, so only times with a free room are offered (the room is chosen at booking).
++    const rooms = [...new Set((q.rooms ?? []).map((r) => r.trim().toLowerCase()).filter((r) => r && isEmail(r)))];
++    const roomBusy = new Map<string, Array<{ start: Date; end: Date }>>(rooms.map((r) => [r, []]));
++    const roomUnreadable = new Set<string>();
+     // getSchedule takes up to 62 days; two weeks a call keeps each answer small.
+     for (let start = new Date(first); start < last; start = new Date(start.getTime() + 14 * 86_400_000)) {
+       const end = new Date(Math.min(last.getTime(), start.getTime() + 14 * 86_400_000));
+-      const rows = await this.schedules(attendees, start, end);
++      const rows = await this.schedules([...attendees, ...rooms.filter((r) => !attendees.some((a) => a.toLowerCase() === r))], start, end);
+       if (this.useFindMeetingTimesDayFallback) return this.freeSlotsViaFindMeetingTimes({ ...q, attendees });
+       for (const r of rows) {
++        const room = roomBusy.get(r.email.toLowerCase());
++        if (room) {
++          if (r.error) roomUnreadable.add(r.email.toLowerCase());
++          for (const i of r.items) if (i.status === 'busy' || i.status === 'oof' || i.status === 'tentative') room.push(i);
++          continue;
++        }
+         if (r.error) unreadable.set(r.email, r.error);
+         for (const i of r.items) if (i.status === 'busy' || i.status === 'oof' || (i.status === 'tentative' && config.tentativeIsBusy)) busy.push(i);
+       }
+@@ -466,7 +476,19 @@ export class OutlookAvailability implements AvailabilityService {
+       const who = [...unreadable.keys()].join(', ');
+       throw new Error(`Couldn't read the calendar of ${who} (${[...unreadable.values()][0]}). Untick "Must be free" for them to find times without it, or try again.`);
+     }
+-    return freeSlotsFromBusy({ busy, from: q.from, to: q.to, durationMinutes: q.durationMinutes, workingDay: config.workingDay });
++    // A room whose calendar can't be read counts as not free. If none can be read, say so rather than offer nothing.
++    const readable = rooms.filter((r) => !roomUnreadable.has(r));
++    if (rooms.length && !readable.length) {
++      throw new Error(`Couldn't read the meeting rooms' calendars (${rooms.join(', ')}). The scheduler needs to see their free/busy; check the room list (VITE_ROOM_CANDIDATES) or try again.`);
++    }
++    return freeSlotsFromBusy({
++      busy,
++      from: q.from,
++      to: q.to,
++      durationMinutes: q.durationMinutes,
++      workingDay: config.workingDay,
++      rooms: rooms.length ? readable.map((r) => roomBusy.get(r)!) : undefined,
++    });
+   }
+ 
+   /** Fallback: Outlook's "find meeting times", one call per day. A day that fails is skipped, not the whole search. */
+diff --git a/app/src/data/mock/mockAdapters.ts b/app/src/data/mock/mockAdapters.ts
+index 208d237..0866c6b 100644
+--- a/app/src/data/mock/mockAdapters.ts
++++ b/app/src/data/mock/mockAdapters.ts
+@@ -85,7 +85,7 @@ export class MockAvailability implements AvailabilityService {
+   readonly source = 'mock' as const;
+   readonly rooms = ROOMS;
+ 
+-  async freeSlots(q: { attendees: string[]; durationMinutes: number; from: Date; to: Date }): Promise<Slot[]> {
++  async freeSlots(q: { attendees: string[]; durationMinutes: number; from: Date; to: Date; rooms?: string[] }): Promise<Slot[]> {
+     await wait(350);
+     const out: Slot[] = [];
+     const { startHour, startMinute, endHour, endMinute } = config.workingDay;
+@@ -101,7 +101,13 @@ export class MockAvailability implements AvailabilityService {
+           if (start.getTime() < earliest) continue;
+           const cells = Math.ceil(q.durationMinutes / 30);
+           const busy = q.attendees.some((a) => Array.from({ length: cells }, (_, i) => cell(a, new Date(start.getTime() + i * CELL))).some(Boolean));
+-          if (!busy) out.push({ start, end: new Date(start.getTime() + q.durationMinutes * 60_000) });
++          if (busy) continue;
++          const end = new Date(start.getTime() + q.durationMinutes * 60_000);
++          const rooms = q.rooms ?? [];
++          if (rooms.length) {
++            const roomsFree = rooms.filter((r) => !Array.from({ length: cells }, (_, i) => cell(r, new Date(start.getTime() + i * CELL))).some(Boolean)).length;
++            if (roomsFree) out.push({ start, end, roomsFree, roomsTotal: rooms.length });
++          } else out.push({ start, end });
+         }
+       }
+       cursor.setDate(cursor.getDate() + 1);
+diff --git a/app/src/data/ports.ts b/app/src/data/ports.ts
+index ca61184..09bd8a9 100644
+--- a/app/src/data/ports.ts
++++ b/app/src/data/ports.ts
+@@ -29,10 +29,13 @@ export interface PeopleDirectory {
+ 
+ export interface AvailabilityService {
+   readonly source: 'mock' | 'outlook';
+-  /** Office meeting rooms to show in "Check calendars". */
++  /** The office's meeting rooms (the same list as pbs_RoomCandidates). The booking flow takes the first free one. */
+   readonly rooms: string[];
+-  /** Free slots of `durationMinutes` when every attendee is available, within working hours. */
+-  freeSlots(q: { attendees: string[]; durationMinutes: number; from: Date; to: Date }): Promise<Slot[]>;
++  /**
++   * Free slots of `durationMinutes` when every attendee is available, within working hours.
++   * With `rooms` (office meetings), only slots where at least one room is free, each with roomsFree/roomsTotal.
++   */
++  freeSlots(q: { attendees: string[]; durationMinutes: number; from: Date; to: Date; rooms?: string[] }): Promise<Slot[]>;
+   /** Free/busy of people and rooms across one day, for "Check calendars". */
+   daySchedule(q: { emails: string[]; day: Date }): Promise<Schedule[]>;
+ }
+diff --git a/app/src/domain/freeSlots.test.ts b/app/src/domain/freeSlots.test.ts
+index ffc959e..c579145 100644
+--- a/app/src/domain/freeSlots.test.ts
++++ b/app/src/domain/freeSlots.test.ts
+@@ -1,4 +1,5 @@
+ import { describe, expect, it } from 'vitest';
++import { rankSlots } from '@pbs/shared';
+ import { freeSlotsFromBusy } from './freeSlots';
+ 
+ const WD = { startHour: 9, startMinute: 0, endHour: 17, endMinute: 30 };
+@@ -60,4 +61,29 @@ describe('free slots from free/busy (same data as Check calendars)', () => {
+     });
+     expect(times(s)).toEqual(['11 16:00', '11 16:30']);
+   });
++
++  it('office meetings: a time is only offered when at least one room is free, and says how many', () => {
++    const rooms = [
++      [{ start: at(11, 9), end: at(11, 12) }], // room A busy all morning
++      [{ start: at(11, 10), end: at(11, 11) }], // room B busy 10–11
++    ];
++    const s = freeSlotsFromBusy({ busy: [], from: at(11, 0), to: at(11, 0), durationMinutes: 60, workingDay: WD, now: NOW, rooms });
++    const nine = s.find((x) => x.start.getHours() === 9 && x.start.getMinutes() === 0)!;
++    expect(nine).toMatchObject({ roomsFree: 1, roomsTotal: 2 }); // B is free 9–10, A isn't
++    expect(times(s)).not.toContain('11 10:00'); // both rooms busy for some of 10:00–11:00
++    expect(times(s)).not.toContain('11 09:30');
++    expect(s.find((x) => x.start.getHours() === 13)).toMatchObject({ roomsFree: 2, roomsTotal: 2 });
++  });
++
++  it('no rooms given (video, customer address): no room rule', () => {
++    const s = freeSlotsFromBusy({ busy: [], from: at(11, 0), to: at(11, 0), durationMinutes: 60, workingDay: WD, now: NOW });
++    expect(s[0]!.roomsTotal).toBeUndefined();
++  });
++
++  it('a time with only one room left ranks below an equally good one with more rooms', () => {
++    const tight = { start: at(12, 10), end: at(12, 11), roomsFree: 1, roomsTotal: 3 };
++    const roomy = { start: at(12, 10, 30), end: at(12, 11, 30), roomsFree: 3, roomsTotal: 3 };
++    const ranked = rankSlots([tight, roomy], { timeZone: 'Europe/London', count: 1 });
++    expect(ranked[0]).toBe(roomy);
++  });
+ });
+diff --git a/app/src/domain/freeSlots.ts b/app/src/domain/freeSlots.ts
+index fa29685..2495450 100644
+--- a/app/src/domain/freeSlots.ts
++++ b/app/src/domain/freeSlots.ts
+@@ -25,6 +25,12 @@ export function freeSlotsFromBusy(q: {
+   now?: Date;
+   /** Start times fall on this grid (minutes past the hour). */
+   stepMinutes?: number;
++  /**
++   * Office meetings: each room's busy times. A start time is kept only when at least one room
++   * is free for the whole slot (meeting + cleaning), and carries how many are. The room itself
++   * is chosen at booking, by the flow, so it isn't named here.
++   */
++  rooms?: Array<Array<{ start: Date; end: Date }>>;
+ }): Slot[] {
+   const step = (q.stepMinutes ?? 30) * 60_000;
+   const len = q.durationMinutes * 60_000;
+@@ -43,6 +49,12 @@ export function freeSlotsFromBusy(q: {
+       if (s < now || s < q.from.getTime() || s + len > q.to.getTime() + 86_400_000) continue;
+       const e = s + len;
+       if (busy.some((b) => b.start.getTime() < e && b.end.getTime() > s)) continue;
++      if (q.rooms?.length) {
++        const free = q.rooms.filter((r) => !r.some((b) => b.start.getTime() < e && b.end.getTime() > s)).length;
++        if (!free) continue;
++        out.push({ start: new Date(s), end: new Date(e), roomsFree: free, roomsTotal: q.rooms.length });
++        continue;
++      }
+       out.push({ start: new Date(s), end: new Date(e) });
+     }
+   }
+diff --git a/app/src/features/meeting/CheckCalendars.tsx b/app/src/features/meeting/CheckCalendars.tsx
+index d52ed96..ff94558 100644
+--- a/app/src/features/meeting/CheckCalendars.tsx
++++ b/app/src/features/meeting/CheckCalendars.tsx
+@@ -2,7 +2,6 @@ import type { Slot } from '@pbs/shared';
+ import { useEffect, useId, useRef, useState } from 'react';
+ import { config } from '../../config';
+ import { useServices } from '../../data';
+-import { roomName } from '../../domain/describe';
+ import type { Schedule } from '../../domain/types';
+ import { fmtDay, fmtDayLong, fmtRange, fmtTime } from '../../lib/format';
+ import { Alert, Check, ErrorBox } from '../../ui/primitives';
+@@ -60,8 +59,10 @@ export function CheckCalendars({
+   const [reload, setReload] = useState(0);
+   const closeRef = useRef<HTMLButtonElement>(null);
+   const sel = times[Math.min(tab, times.length - 1)]!;
+-  const rows: CalendarRow[] = [...people, ...rooms.map((r) => ({ email: r, name: roomName(r), role: 'Room · booked if chosen' }))];
+-  const emailsKey = rows.map((r) => r.email).join(';');
++  // People only: the room isn't known until the customer confirms (the booking flow takes a free one), so rooms aren't
++  // shown as rows. Their free/busy is still read, to say how many are free at this time.
++  const rows: CalendarRow[] = people;
++  const emailsKey = [...rows.map((r) => r.email), ...rooms].join(';');
+ 
+   useEffect(() => {
+     closeRef.current?.focus();
+@@ -75,7 +76,7 @@ export function CheckCalendars({
+     setSchedules(undefined);
+     setError(undefined);
+     services.availability
+-      .daySchedule({ emails: rows.map((r) => r.email), day: sel.start })
++      .daySchedule({ emails: [...rows.map((r) => r.email), ...rooms], day: sel.start })
+       .then((s) => live && (setSchedules(s), setCheckedAt(new Date())))
+       .catch((e: Error) => live && setError(e.message));
+     return () => {
+@@ -87,8 +88,12 @@ export function CheckCalendars({
+   const scheduleOf = (email: string) => schedules?.find((s) => s.email.toLowerCase() === email.toLowerCase());
+   const clash = (email: string) => scheduleOf(email)?.items.some((i) => i.start < sel.end && i.end > sel.start) ?? false;
+   const hours = [8, 10, 12, 14, 16, 18];
++  // The meeting itself, then the cleaning time the room is kept for.
++  const meetingEnd = new Date(sel.end.getTime() - config.bufferMinutes * 60_000);
+   const left = pct(sel.start, sel.start) / 100;
+-  const width = (pct(sel.end, sel.start) - pct(sel.start, sel.start)) / 100;
++  const width = (pct(meetingEnd, sel.start) - pct(sel.start, sel.start)) / 100;
++  const cleanLeft = pct(meetingEnd, sel.start) / 100;
++  const cleanWidth = (pct(sel.end, sel.start) - pct(meetingEnd, sel.start)) / 100;
+   const freeRooms = rooms.filter((room) => schedules && !scheduleOf(room)?.error && !clash(room));
+ 
+   return (
+@@ -102,8 +107,9 @@ export function CheckCalendars({
+             </button>
+           </div>
+           <h2 id={hid} className="title">
+-            {fmtDayLong(sel.start, timeZone)}, {fmtRange(sel.start, sel.end, timeZone)}
++            {fmtDayLong(sel.start, timeZone)}, {fmtRange(sel.start, meetingEnd, timeZone)}
+           </h2>
++          {rooms.length > 0 && config.bufferMinutes > 0 && <span className="small muted">Room kept until {fmtTime(sel.end, timeZone)} for cleaning</span>}
+         </div>
+ 
+         <div className="seg tabs-3" role="tablist" aria-label="Proposed times">
+@@ -127,6 +133,7 @@ export function CheckCalendars({
+           </div>
+           <div className="tl-body">
+             <div className="tl-band" style={{ left: `calc(var(--tl-label) + (100% - var(--tl-label)) * ${left})`, width: `calc((100% - var(--tl-label)) * ${width})` }} aria-hidden="true" />
++            {cleanWidth > 0 && <div className="tl-clean" style={{ left: `calc(var(--tl-label) + (100% - var(--tl-label)) * ${cleanLeft})`, width: `calc((100% - var(--tl-label)) * ${cleanWidth})` }} aria-hidden="true" />}
+             {rows.map((r) => {
+               const s = scheduleOf(r.email);
+               return (
+@@ -157,7 +164,8 @@ export function CheckCalendars({
+                           }}
+                         >
+                           {i.away ? '📍 ' : ''}
+-                          {text}
++                          {/* A label only where it fits (≈45 min); the tooltip always has the full text and time. */}
++                          {(i.end.getTime() - i.start.getTime()) / 60_000 >= 45 ? (i.subject ? text : fmtTime(i.start)) : ''}
+                         </span>
+                       );
+                     })}
+@@ -177,8 +185,14 @@ export function CheckCalendars({
+             </span>
+             <span>
+               <i className="sw proposed" />
+-              Proposed
++              The meeting
+             </span>
++            {config.bufferMinutes > 0 && (
++              <span>
++                <i className="sw clean" />
++                Cleaning
++              </span>
++            )}
+             <span>
+               <i className="sw off" />
+               Outside working hours: no times offered
+@@ -206,9 +220,13 @@ export function CheckCalendars({
+               );
+             })}
+             {rooms.length > 0 && (
+-              <span className={`check-line ${!schedules ? 'unknown' : freeRooms.length ? 'ok' : 'bad'}`}>
+-                {schedules && !freeRooms.length ? <Alert /> : <Check />}
+-                {!schedules ? 'Rooms — not checked yet' : freeRooms.length ? `${freeRooms.map(roomName).join(', ')} free · booked on confirmation` : 'No room free right now · booking re-checks'}
++              <span className={`check-line ${!schedules ? 'unknown' : freeRooms.length > 1 ? 'ok' : freeRooms.length ? 'unknown' : 'bad'}`}>
++                {schedules && freeRooms.length <= 1 ? <Alert /> : <Check />}
++                {!schedules
++                  ? 'Rooms — not checked yet'
++                  : freeRooms.length
++                    ? `${freeRooms.length} of ${rooms.length} ${config.officeName.replace(/ office$/i, '')} rooms free at this time. One is booked when the customer confirms; front of house may change it.`
++                    : 'No room free at this time. Swap for another time.'}
+               </span>
+             )}
+           </div>
+@@ -221,10 +239,10 @@ export function CheckCalendars({
+         <div style={{ flex: 1 }} />
+         <div className="actions">
+           <button type="button" className="btn primary" onClick={onClose}>
+-            Looks right
++            Use this time
+           </button>
+           <button type="button" className="btn" disabled={!canSwap} onClick={() => onSwap(tab)}>
+-            Swap this time
++            Swap for another time
+           </button>
+           <button type="button" className="btn link" onClick={() => setReload((n) => n + 1)}>
+             Check again
+diff --git a/app/src/features/meeting/NewMeetingPage.tsx b/app/src/features/meeting/NewMeetingPage.tsx
+index a47066c..bc0f1dd 100644
+--- a/app/src/features/meeting/NewMeetingPage.tsx
++++ b/app/src/features/meeting/NewMeetingPage.tsx
+@@ -5,9 +5,9 @@ import { useServices } from '../../data';
+ import type { MeetingTypeOption } from '../../data/ports';
+ import { defaultIntro, defaultSubject, listNames, tzLabel } from '../../domain/describe';
+ import type { AttendeeInput, AttendeeView, CustomerDetail, CustomerSummary, LocationKind, MeetingRequestView, Person } from '../../domain/types';
+-import { firstOf, fmtDay, fmtDayLong, fmtRange, fromDateInput, nextWeekday, toDateInput } from '../../lib/format';
++import { firstOf, fmtDay, fmtRange, fmtTime, fromDateInput, nextWeekday, toDateInput } from '../../lib/format';
+ import { AddByEmail, PeoplePicker } from '../../ui/PeoplePicker';
+-import { Avatar, Check, ErrorBox } from '../../ui/primitives';
++import { Alert, Avatar, Check, ErrorBox } from '../../ui/primitives';
+ import { CheckCalendars } from './CheckCalendars';
+ import { EmailReview, type CcPerson } from './EmailReview';
+ import { useThreeTimes } from './useThreeTimes';
+@@ -200,6 +200,8 @@ export function NewMeetingPage({
+     to: rangeEnd,
+     timeZone: tz,
+     enabled: !!customer && datesValid,
++    // Office meetings: only times when at least one of the office's rooms is free. The room is chosen at booking.
++    rooms: location === 'office' ? services.availability.rooms : [],
+   });
+ 
+   const toList = customer?.emails.filter((e) => emails.has(e.address)).map((e) => e.address) ?? [];
+@@ -643,15 +645,29 @@ export function NewMeetingPage({
+                   <span className="mo">{leafPart(t.start, tz, { month: 'short' })}</span>
+                 </div>
+                 <div className="stack" style={{ gap: 3, minWidth: 0 }}>
+-                  <span className="row" style={{ gap: 10 }}>
+-                    <span className="eyebrow">Option {i + 1}</span>
++                  <span className="row" style={{ gap: '2px 10px', flexWrap: 'wrap' }}>
++                    <span className="eyebrow" style={{ whiteSpace: 'nowrap' }}>Option {i + 1}</span>
+                     <span className="free">
+                       <Check size={12} /> All free
+                     </span>
++                    {t.roomsTotal ? (
++                      t.roomsFree === 1 ? (
++                        <span className="free warn" title={`Only 1 of ${t.roomsTotal} rooms is free at this time. It may go before ${firstName} replies.`}>
++                          <Alert size={12} /> 1 room left
++                        </span>
++                      ) : (
++                        <span className="free" title={`${t.roomsFree} of ${t.roomsTotal} rooms free. One is booked when ${firstName} confirms.`}>
++                          <Check size={12} /> Room free
++                        </span>
++                      )
++                    ) : null}
+                   </span>
+-                  <span className="time num">{fmtRange(t.start, t.end, tz)}</span>
++                  {/* The meeting itself; the room is kept a little longer for cleaning. */}
++                  <span className="time num">{fmtRange(t.start, new Date(t.end.getTime() - config.bufferMinutes * 60_000), tz)}</span>
+                   <span className="small ellipsis" style={{ color: 'var(--ink-3)' }}>
+-                    {fmtDayLong(t.start, tz).split(' ')[0]} · {shortWhere}
++                    {/* The day is on the leaf; here: where, and how long the room is kept. */}
++                    {shortWhere}
++                    {location === 'office' && config.bufferMinutes ? ` · room until ${fmtTime(t.end, tz)}` : ''}
+                   </span>
+                 </div>
+                 <div className="acts">
+diff --git a/app/src/features/meeting/useThreeTimes.ts b/app/src/features/meeting/useThreeTimes.ts
+index 2ec7633..94922f4 100644
+--- a/app/src/features/meeting/useThreeTimes.ts
++++ b/app/src/features/meeting/useThreeTimes.ts
+@@ -7,14 +7,14 @@ import { useServices } from '../../data';
+  * ranks them, and keeps three on show. "Swap" replaces one with the next best
+  * that isn't already shown. Re-runs when the inputs change: no "Find" button.
+  */
+-export function useThreeTimes(q: { attendees: string[]; durationMinutes: number; from?: Date; to?: Date; timeZone: string; enabled: boolean }) {
++export function useThreeTimes(q: { attendees: string[]; durationMinutes: number; from?: Date; to?: Date; timeZone: string; enabled: boolean; rooms?: string[] }) {
+   const { services } = useServices();
+   const [pool, setPool] = useState<Slot[]>([]);
+   const [shown, setShown] = useState<number[]>([]);
+   const [loading, setLoading] = useState(false);
+   const [error, setError] = useState<string>();
+   const ticket = useRef(0);
+-  const key = `${q.attendees.join(',')}|${q.durationMinutes}|${q.from?.toISOString()}|${q.to?.toISOString()}|${q.timeZone}|${q.enabled}`;
++  const key = `${(q.rooms ?? []).join(',')}|${q.attendees.join(',')}|${q.durationMinutes}|${q.from?.toISOString()}|${q.to?.toISOString()}|${q.timeZone}|${q.enabled}`;
+ 
+   useEffect(() => {
+     if (!q.enabled || !q.from || !q.to || !q.attendees.length || q.to < q.from) {
+@@ -26,7 +26,7 @@ export function useThreeTimes(q: { attendees: string[]; durationMinutes: number;
+     setLoading(true);
+     setError(undefined);
+     services.availability
+-      .freeSlots({ attendees: q.attendees, durationMinutes: q.durationMinutes, from: q.from, to: q.to })
++      .freeSlots({ attendees: q.attendees, durationMinutes: q.durationMinutes, from: q.from, to: q.to, rooms: q.rooms })
+       .then((slots) => {
+         if (mine !== ticket.current) return;
+         const ranked = rankSlots(slots, { timeZone: toIana(q.timeZone), count: 12 });
+diff --git a/app/src/styles.css b/app/src/styles.css
+index e0bf945..017a338 100644
+--- a/app/src/styles.css
++++ b/app/src/styles.css
+@@ -201,7 +201,8 @@ fieldset.plain legend { padding: 0 0 4px; }
+ .tile .leaf .wd, .tile .leaf .mo { font-size: 10.5px; font-weight: 700; letter-spacing: 0.14em; text-transform: uppercase; color: var(--muted); }
+ .tile .leaf .d { font-family: var(--serif); font-size: 32px; line-height: 1.05; color: var(--teal); }
+ .tile .time { font-size: 18px; font-weight: 700; }
+-.tile .free { font-size: 12px; font-weight: 700; color: var(--teal); display: inline-flex; align-items: center; gap: 4px; }
++.tile .free { font-size: 12px; font-weight: 700; color: var(--teal); display: inline-flex; align-items: center; gap: 4px; white-space: nowrap; }
++.tile .free.warn { color: #8a5a00; }
+ .tile .acts { display: flex; flex-direction: column; gap: 4px; }
+ .tile.empty { display: flex; align-items: center; justify-content: center; text-align: center; color: var(--muted); border-style: dashed; padding: 16px; }
+ .foot { flex-shrink: 0; min-height: 64px; margin: 0 -28px -22px; padding: 0 28px; background: #fff; border-top: 1px solid var(--line); display: flex; align-items: center; gap: 20px; }
+@@ -234,6 +235,8 @@ fieldset.plain legend { padding: 0 0 4px; }
+ .sw.busy { background: #c9cdd2; }
+ .sw.tentative { background: #eed9a4; }
+ .sw.proposed { background: rgba(29, 71, 65, 0.16); border: 1.5px solid var(--teal); }
++.sw.clean { background: repeating-linear-gradient(135deg, rgba(29, 71, 65, 0.35) 0 3px, transparent 3px 6px); }
++.tl-clean { position: absolute; top: 4px; bottom: 4px; background: repeating-linear-gradient(135deg, rgba(29, 71, 65, 0.3) 0 4px, transparent 4px 8px); border-right: 1.5px solid var(--teal); pointer-events: none; z-index: 1; }
+ .checks { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 6px 18px; }
+ .check-line { display: flex; gap: 8px; align-items: flex-start; font-size: 13px; line-height: 1.35; }
+ .check-line svg { margin-top: 2px; flex-shrink: 0; }
+diff --git a/pbs.config.example.json b/pbs.config.example.json
+index 21fcf7e..aeebf2d 100644
+--- a/pbs.config.example.json
++++ b/pbs.config.example.json
+@@ -1,5 +1,5 @@
+ {
+-  "$comment": "Copy to pbs.config.json (git-ignored) and fill in. Connection ids come from `pa connection list` or the maker portal (Connections > open one > id in the URL). pbs_ReplyWindowDays: working days the customer has to choose (default 5); pbs_ChaseAfterDays must be less. pbs_ReplyMailbox: this environment's watched mailbox (one per environment, never shared); the app's VITE_REPLY_MAILBOX must match. pbs_MaxChases 0 = no automatic reminders (MVP): the banker presses Remind and the app sends it from their mailbox. crmWriteBy: \"app\" (default) = the app writes CRM Appointments as the signed-in banker, prompted by a Teams card (needs connections.teams and pbs_AppUrl); \"flow\" = the flow writes them (needs crmOrgUrl and a flow connection allowed to write CRM); \"off\".",
++  "$comment": "Copy to pbs.config.json (git-ignored) and fill in. Connection ids come from `pa connection list` or the maker portal (Connections > open one > id in the URL). pbs_ReplyWindowDays: working days the customer has to choose (default 5); pbs_ChaseAfterDays must be less. pbs_ReplyMailbox: this environment's watched mailbox (one per environment, never shared); the app's VITE_REPLY_MAILBOX must match. pbs_MaxChases 0 = no automatic reminders (MVP): the banker presses Remind and the app sends it from their mailbox. crmWriteBy: \"app\" (default) = the app writes CRM Appointments as the signed-in banker, prompted by a Teams card (needs connections.teams and pbs_AppUrl); \"flow\" = the flow writes them (needs crmOrgUrl and a flow connection allowed to write CRM); \"off\". connections: ids of connections created while signed in as this environment's service account (the flows act as their owner); deploy as that account too, so it owns the flows. pbs_RoomCandidates: the office's rooms, semicolon-separated, the same list as the app's VITE_ROOM_CANDIDATES.",
+   "environmentId": "00000000-0000-0000-0000-000000000000",
+   "dataverseUrl": "https://yourpocorg.crm11.dynamics.com",
+   "tenantId": "",
+diff --git a/shared/src/slotPicker.ts b/shared/src/slotPicker.ts
+index bbb1ece..b1b692b 100644
+--- a/shared/src/slotPicker.ts
++++ b/shared/src/slotPicker.ts
+@@ -8,6 +8,9 @@
+ export interface Slot {
+   start: Date;
+   end: Date;
++  /** Office meetings: how many of the office's rooms are free for the whole slot (meeting + cleaning), of how many. */
++  roomsFree?: number;
++  roomsTotal?: number;
+ }
+ 
+ export type TimeOfDay = 'any' | 'morning' | 'afternoon';
+@@ -86,7 +89,9 @@ export function rankSlots(candidates: Slot[], opts: RankOptions = {}): Slot[] {
+ 
+   // Earlier is better: each day of delay costs 0.3 (a week ≈ two comfort points).
+   const first = pool[0]!.start.getTime();
+-  const base = (s: Slot) => comfort(s, timeZone) - (0.3 * (s.start.getTime() - first)) / 86_400_000;
++  // A time with only one room left is fragile (it may go before the customer replies): rank it lower.
++  const roomRisk = (s: Slot) => (s.roomsTotal && s.roomsFree === 1 ? 1.5 : 0);
++  const base = (s: Slot) => comfort(s, timeZone) - (0.3 * (s.start.getTime() - first)) / 86_400_000 - roomRisk(s);
+ 
+   const ranked: Slot[] = [];
+   while (ranked.length < count) {
